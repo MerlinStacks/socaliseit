@@ -196,6 +196,41 @@ describe('posts-service (createPosts)', () => {
         expect(queue.schedulePost).not.toHaveBeenCalled();
     });
 
+    it.each([undefined, 'save_draft'] as const)('does not dispatch a draft with a profile auto-publish preference (%s)', async intent => {
+        const result = await createPosts({ organizationId: 'org-1', userId: 'user-1', userName: 'Editor',
+            intent, caption: 'Draft copy', scheduledAt: null, platformAccountIds: ['acc-1'],
+            platformSettings: { 'acc-1': { autoPublish: true } },
+        });
+        expect(result.posts?.[0]).toMatchObject({ status: 'draft', scheduledAt: null });
+        expect(db.post.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+            status: 'DRAFT', scheduledAt: null, autoPublish: false,
+        }) }));
+        expect(queue.publishNow).not.toHaveBeenCalled();
+        expect(queue.schedulePost).not.toHaveBeenCalled();
+        expect(queue.schedulePublishReminder).not.toHaveBeenCalled();
+    });
+
+    it('explicit draft intent takes precedence over a conflicting top-level publish flag', async () => {
+        const result = await createPosts({ organizationId: 'org-1', userId: 'user-1', userName: 'Editor', intent: 'save_draft',
+            caption: 'Draft copy', scheduledAt: null, autoPublish: true, platformAccountIds: ['acc-1'] });
+        expect(result.posts?.[0]?.status).toBe('draft');
+        expect(db.post.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'DRAFT', autoPublish: false }) }));
+        expect(queue.publishNow).not.toHaveBeenCalled();
+    });
+
+    it('stores a calendar timestamp on a real draft without checking slot conflicts or creating any publish/reminder job', async () => {
+        const planned = new Date('2026-12-11T01:00:00Z');
+        const params = { organizationId: 'org-1', userId: 'user-1', userName: 'Editor', platformAccountIds: ['acc-1'],
+            draftPlannedAt: planned, caption: 'For review', platformSettings: { 'acc-1': { autoPublish: true } } };
+        await createPosts({ ...params, intent: 'save_draft', autoPublish: true });
+        expect(db.post.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ scheduledAt: planned, status: 'DRAFT', autoPublish: false }) }));
+        expect(db.post.findFirst).not.toHaveBeenCalled();
+        expect(await createPosts({ ...params, intent: 'publish_now' })).toMatchObject({ status: 400 });
+        expect(queue.publishNow).not.toHaveBeenCalled();
+        expect(queue.schedulePost).not.toHaveBeenCalled();
+        expect(queue.schedulePublishReminder).not.toHaveBeenCalled();
+    });
+
     it('schedules posts via BullMQ if autoPublish and scheduledAt is in the future', async () => {
         const futureDate = new Date(Date.now() + 86400000).toISOString(); // +1 day
 

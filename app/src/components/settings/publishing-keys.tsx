@@ -30,7 +30,7 @@ export function PublishingKeys({ organizationId }: { organizationId: string }) {
     const cursor = cursors[cursors.length - 1];
     const { data, error, isLoading, mutate } = useSWR(['publishing-keys', organizationId, cursor], loadKeys);
     const [name, setName] = useState('');
-    const [readOnly, setReadOnly] = useState(false);
+    const [preset, setPreset] = useState<'publisher' | 'drafter' | 'reader'>('publisher');
     const [allowUpload, setAllowUpload] = useState(false);
     const [allowPostManagement, setAllowPostManagement] = useState(false);
     const [secret, setSecret] = useState('');
@@ -42,9 +42,10 @@ export function PublishingKeys({ organizationId }: { organizationId: string }) {
         setBusy(true);
         setMessage('');
         try {
+            const scopes = preset === 'drafter' ? ['read', 'manage_posts'] : preset === 'reader' ? ['read']
+                : ['read', 'publish', ...(allowUpload ? ['upload'] : []), ...(allowPostManagement ? ['manage_posts'] : [])];
             const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name, scopes: readOnly ? ['read'] : ['read', 'publish',
-                    ...(allowUpload ? ['upload'] : []), ...(allowPostManagement ? ['manage_posts'] : [])] }) });
+                body: JSON.stringify({ name, scopes }) });
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || 'Could not create key');
             setSecret(result.key);
@@ -74,6 +75,11 @@ export function PublishingKeys({ organizationId }: { organizationId: string }) {
                 Keys are limited to this workspace and expire after 90 days. Drafts, scheduling, and editing require opt-in. MCP cannot delete posts.
                 Read keys can also read workspace analytics when you have that permission.
             </p>
+            <p className="text-sm text-[var(--text-muted)]">
+                <a href="/skills/overseek-socials-mcp/SKILL.md" download="SKILL.md" className="underline hover:text-[var(--text-primary)]">
+                    Download the AI agent skill
+                </a>{' '}and install it as <code>overseek-socials-mcp/SKILL.md</code> in your agent’s skills directory.
+            </p>
             {secret ? (
                 <div className="space-y-2 rounded-lg bg-[var(--bg-tertiary)] p-4">
                     <p className="text-sm font-medium" role="status">Copy this key now. It will not be shown again.</p>
@@ -92,11 +98,16 @@ export function PublishingKeys({ organizationId }: { organizationId: string }) {
                             <input className="input mt-1 w-full" value={name} onChange={event => setName(event.target.value)}
                                 placeholder="e.g. Content automation" required maxLength={100} />
                         </label>
-                        <label className="flex items-center gap-2 text-sm">
-                            <input type="checkbox" checked={readOnly} onChange={event => setReadOnly(event.target.checked)} />
-                            Read-only (no post changes or uploads)
+                        <label className="block text-sm">
+                            Key preset
+                            <select className="input mt-1 w-full" value={preset} onChange={event => setPreset(event.target.value as typeof preset)}>
+                                <option value="publisher">Publishing integration</option>
+                                <option value="drafter">Drafting agent</option>
+                                <option value="reader">Read-only</option>
+                            </select>
                         </label>
-                        {!readOnly ? <>
+                        {preset === 'drafter' ? <p className="text-sm text-[var(--text-muted)]">Read workspace context and media, create drafts, and edit copy. Cannot publish, schedule, or upload files.</p> : null}
+                        {preset === 'publisher' ? <>
                             <label className="flex items-center gap-2 text-sm">
                                 <input type="checkbox" checked={allowUpload} onChange={event => setAllowUpload(event.target.checked)} />
                                 Allow media uploads

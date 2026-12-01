@@ -136,9 +136,9 @@ describe('schedulePost enqueue compensation', () => {
 });
 
 describe('reschedulePost orphan compensation', () => {
-    it('preserves manual publishing and enqueues only a reminder for Seb-style scheduling', async () => {
-        mocks.findUnique.mockResolvedValue({ ...draftPost(), autoPublish: false });
-        await reschedulePost('post-1', 'org-1', FUTURE, { autoPublish: 'preserve' });
+    it('preserves manual publishing and enqueues only a reminder for calendar rescheduling', async () => {
+        mocks.findUnique.mockResolvedValue({ ...draftPost(), status: 'SCHEDULED', autoPublish: false });
+        await reschedulePost('post-1', 'org-1', FUTURE);
         expect(mocks.queueAdd).not.toHaveBeenCalled();
         expect(mocks.reminderAdd).toHaveBeenCalledTimes(1);
         expect(mocks.update).toHaveBeenCalledWith({ where: { id: 'post-1', organizationId: 'org-1' }, data: { status: 'SCHEDULED', scheduledAt: FUTURE, autoPublish: false } });

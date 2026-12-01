@@ -135,18 +135,6 @@ export function useCompose(initialPostData?: unknown) {
         return settings;
     }, [accountSettings, selectedAccounts]);
 
-    const activePlatformSettings = useMemo((): Record<Platform, PlatformSettings> => {
-        const result: Record<Platform, PlatformSettings> = {} as Record<Platform, PlatformSettings>;
-        uniquePlatforms.forEach((platform) => {
-            const accountForPlatform = selectedAccounts.find((a) => a.platform === platform);
-            if (accountForPlatform) {
-                const settings = effectiveAccountSettings[accountForPlatform.id];
-                if (settings) result[platform] = settings;
-            }
-        });
-        return result;
-    }, [uniquePlatforms, selectedAccounts, effectiveAccountSettings]);
-
     const activeCaption = useMemo(() => {
         if (activeAccount) {
             const settings = effectiveAccountSettings[activeAccount.id];
@@ -324,7 +312,7 @@ export function useCompose(initialPostData?: unknown) {
 
         // Active account/platform
         activeAccountId, setActiveAccountId, activeAccount,
-        activePlatformSettings, activeCaption,
+        activeCaption,
         platformCaptions, platformFirstComments,
         handleActivePlatformChange, handlePlatformCaptionChange, handlePlatformFirstCommentChange,
         uniquePlatforms,

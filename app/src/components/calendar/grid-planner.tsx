@@ -72,10 +72,13 @@ export function GridPlanner({ accounts, onPostClick }: GridPlannerProps) {
     const { dragState, handlers: dragHandlers } = useDragDropGrid({
         onReorder: async (postId, newScheduledAt) => {
             try {
+                const source = pendingPosts.find(post => post.id === postId);
                 const response = await fetch(`/api/posts/${postId}`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'reschedule', scheduledAt: newScheduledAt.toISOString() }),
+                    body: JSON.stringify(source?.status === 'draft' && source.scheduledAt
+                        ? { action: 'move_draft', plannedFor: newScheduledAt.toISOString() }
+                        : { action: 'reschedule', scheduledAt: newScheduledAt.toISOString() }),
                 });
                 if (!response.ok) throw new Error('Failed to reschedule');
                 // Optimistic reorder: re-fetch to get server-confirmed order

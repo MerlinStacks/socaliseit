@@ -29,6 +29,19 @@ services:
       - secrets_data:/secrets
     restart: "no"
 
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrate
+    pull_policy: build
+    restart: "no"
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@socialiseit-postgres:5432/${POSTGRES_DB:-socialiseit}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # ---------------------------------------------------------------------------
   # Next.js Web Application (Production)
   # ---------------------------------------------------------------------------
@@ -84,6 +97,8 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       redis:
@@ -127,6 +142,8 @@ services:
       - APP_URL=${APP_URL}
     depends_on:
       init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy

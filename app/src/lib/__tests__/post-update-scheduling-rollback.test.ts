@@ -6,11 +6,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn(), transaction: vi.fn(), activity: vi.fn(),
     queueAdd: vi.fn(), queueGetJobs: vi.fn(), reminderAdd: vi.fn(), reminderGetJobs: vi.fn(),
-    acquire: vi.fn(), release: vi.fn(), findError: vi.fn(),
+    acquire: vi.fn(), release: vi.fn(), findError: vi.fn(), member: vi.fn(),
 }));
 vi.mock('@/lib/db', () => ({ db: {
     post: { findUnique: mocks.findUnique, update: mocks.update, updateMany: mocks.updateMany },
     publishError: { findFirst: mocks.findError }, activity: { create: mocks.activity }, $transaction: mocks.transaction,
+    organizationMember: { findUnique: mocks.member },
 } }));
 vi.mock('@/lib/bullmq/queues', () => ({
     postPublishQueue: { add: mocks.queueAdd, getJobs: mocks.queueGetJobs },
@@ -24,7 +25,7 @@ vi.mock('@/lib/schedule-conflicts', () => ({
     findDuplicatePlatforms: vi.fn(() => []), findScheduleConflict: vi.fn(), formatScheduleConflictError: vi.fn(),
 }));
 
-import { handleUpdatePost } from '@/app/api/posts/[id]/post-handlers';
+import { handleUpdatePost, handlePatchPost } from '@/app/api/posts/[id]/post-handlers';
 
 const ctx = { id: 'post-1', organizationId: 'org-1', userId: 'user-1', userName: 'Test' };
 const future = new Date(Date.now() + 3_600_000);
@@ -54,7 +55,7 @@ beforeEach(() => {
         Object.assign(row, data, { updatedAt: new Date() });
         return { count: 1 };
     });
-    mocks.transaction.mockImplementation(async callback => callback({ post: { update: mocks.update } }));
+    mocks.transaction.mockImplementation(async callback => callback({ post: { update: mocks.update, updateMany: mocks.updateMany }, activity: { create: mocks.activity } }));
     mocks.activity.mockResolvedValue({});
     mocks.acquire.mockResolvedValue('token-1');
     mocks.release.mockResolvedValue(undefined);
@@ -66,6 +67,55 @@ beforeEach(() => {
 });
 
 describe('PUT scheduling compensation with the real queue implementation', () => {
+    it('moves a dated draft without queueing, and rejects a move after the post is scheduled', async () => {
+        row = { ...row, status: 'DRAFT', autoPublish: false };
+        mocks.member.mockResolvedValue({ role: 'MEMBER', user: {} });
+        const move = { action: 'move_draft', plannedFor: future.toISOString() };
+        expect(await (await handlePatchPost(ctx, move)).json()).toMatchObject({ status: 'draft', plannedFor: move.plannedFor, scheduledAt: null });
+        expect(row).toMatchObject({ status: 'DRAFT', scheduledAt: future, autoPublish: false });
+        row.status = 'SCHEDULED';
+        expect((await handlePatchPost(ctx, move)).status).toBe(409);
+        mocks.member.mockResolvedValue({ role: 'VIEWER', user: {} });
+        expect((await handlePatchPost(ctx, move)).status).toBe(403);
+        expect(mocks.queueAdd).not.toHaveBeenCalled();
+        expect(mocks.reminderAdd).not.toHaveBeenCalled();
+    });
+    it('creates the requested reminder when explicitly promoting a draft at its existing planning time', async () => {
+        row = { ...row, status: 'DRAFT', scheduledAt: future, autoPublish: false };
+        const response = await handleUpdatePost(ctx, { intent: 'schedule', scheduledAt: future.toISOString(), autoPublish: false });
+        expect(response.status).toBe(200);
+        expect(row.status).toBe('SCHEDULED');
+        expect(mocks.reminderAdd).toHaveBeenCalledTimes(1);
+        expect(mocks.queueAdd).not.toHaveBeenCalled();
+    });
+    it('updates an unscheduled draft without publishing even with a profile auto-publish preference', async () => {
+        row = { ...row, status: 'DRAFT', scheduledAt: null, autoPublish: false };
+        const response = await handleUpdatePost(ctx, { intent: 'save_draft', caption: 'Updated draft',
+            platformSettings: { 'account-1': { autoPublish: true } } });
+        expect(response.status).toBe(200);
+        expect(row).toMatchObject({ caption: 'Updated draft', status: 'DRAFT', scheduledAt: null, autoPublish: false });
+        expect(mocks.queueAdd).not.toHaveBeenCalled();
+        expect(mocks.reminderAdd).not.toHaveBeenCalled();
+    });
+
+    it('saves content without changing or replacing an existing manual schedule', async () => {
+        row.autoPublish = false;
+        const response = await handleUpdatePost(ctx, { intent: 'save_draft', caption: 'Edited reminder',
+            platformSettings: { 'account-1': { autoPublish: true } } });
+        expect(response.status).toBe(200);
+        expect(row).toMatchObject({ caption: 'Edited reminder', status: 'SCHEDULED', scheduledAt: oldTime, autoPublish: false });
+        expect(mocks.queueGetJobs).not.toHaveBeenCalled();
+        expect(mocks.reminderAdd).not.toHaveBeenCalled();
+    });
+
+    it('explicit Publish Now clears the stored date and queues an immediate job even when no date was sent', async () => {
+        const response = await handleUpdatePost(ctx, { intent: 'publish_now', caption: 'Publish this now' });
+        expect(response.status).toBe(200);
+        expect(row).toMatchObject({ caption: 'Publish this now', scheduledAt: null, autoPublish: true });
+        expect(mocks.queueAdd).toHaveBeenCalledWith(`publish-now-${ctx.id}`,
+            expect.not.objectContaining({ scheduledAt: expect.anything() }), expect.any(Object));
+        expect(mocks.reminderAdd).not.toHaveBeenCalled();
+    });
     it('reports enqueue failure, persists content, and retains the chosen time in the database', async () => {
         mocks.queueAdd.mockRejectedValue(new Error('Redis unavailable'));
         const response = await handleUpdatePost(ctx, body);

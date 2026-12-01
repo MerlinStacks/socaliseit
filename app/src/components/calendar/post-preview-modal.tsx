@@ -48,6 +48,7 @@ interface PostPreviewModalProps {
     post: {
         id: string;
         time: string;
+        plannedFor?: string | null;
         caption: string;
         platform: string;
         status: string;
@@ -279,7 +280,7 @@ export function PostPreviewModal({ post, isOpen, onClose, onRefresh }: PostPrevi
             const response = await fetch(`/api/posts/${post.id}`, {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
+                body: JSON.stringify(post.plannedFor ? { action: 'move_draft', plannedFor: newDate.toISOString() } : {
                     action: 'reschedule',
                     scheduledAt: newDate.toISOString(),
                 }),
@@ -291,7 +292,7 @@ export function PostPreviewModal({ post, isOpen, onClose, onRefresh }: PostPrevi
             }
 
             triggerHaptic('success');
-            toast('success', 'Rescheduled', `Post moved to ${format(newDate, 'MMM d, h:mm a')}`);
+            toast('success', post.plannedFor ? 'Draft moved' : 'Rescheduled', `Post moved to ${format(newDate, 'MMM d, h:mm a')}`);
             await onRefresh();
             onClose();
         } catch (error) {
@@ -301,7 +302,7 @@ export function PostPreviewModal({ post, isOpen, onClose, onRefresh }: PostPrevi
         } finally {
             setIsSubmitting(false);
         }
-    }, [post.id, selectedDate, selectedTime, onRefresh, onClose]);
+    }, [post.id, post.plannedFor, selectedDate, selectedTime, onRefresh, onClose]);
 
     const handleDelete = useCallback(async () => {
         setIsSubmitting(true);
@@ -410,8 +411,9 @@ export function PostPreviewModal({ post, isOpen, onClose, onRefresh }: PostPrevi
                 <div className="flex items-center gap-2 text-sm text-[var(--text-muted)]">
                     <Clock className="h-4 w-4" />
                     <span>
-                        {needsConfirmation ? 'Post time' : post.status.toLowerCase() === 'published' ? 'Published' : 'Scheduled'}:{' '}
-                        {format(new Date(post.time), 'MMM d, yyyy h:mm a')}
+                        {post.status.toLowerCase() === 'draft' && !needsConfirmation
+                            ? post.plannedFor ? `Planned for ${format(new Date(post.plannedFor), 'MMM d, yyyy h:mm a')} · Not scheduled` : 'Unscheduled draft'
+                            : `${needsConfirmation ? 'Post time' : post.status.toLowerCase() === 'published' ? 'Published' : 'Scheduled'}: ${format(new Date(post.time), 'MMM d, yyyy h:mm a')}`}
                     </span>
                 </div>
 
@@ -536,7 +538,7 @@ export function PostPreviewModal({ post, isOpen, onClose, onRefresh }: PostPrevi
                         isLoading={isSubmitting}
                         className="w-full"
                     >
-                        Confirm Reschedule
+                        {post.plannedFor ? 'Move draft' : 'Confirm Reschedule'}
                     </Button>
                 </div>
             )}
@@ -610,7 +612,7 @@ export function PostPreviewModal({ post, isOpen, onClose, onRefresh }: PostPrevi
                                     }}
                                 >
                                     <Clock className="h-4 w-4" />
-                                    Reschedule
+                                    {post.plannedFor ? 'Change plan' : 'Reschedule'}
                                 </Button>
                                 {canRetry && (
                                     <Button

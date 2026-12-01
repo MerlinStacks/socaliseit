@@ -4,7 +4,7 @@ export const SEB_WRITING_POST_LIMIT = 8;
 export const SEB_WRITING_CAPTION_LIMIT = 1200;
 
 /** Read-only core shared by writing and the advisor. Never include unapproved insights. */
-export async function loadSebWritingContext(organizationId: string) {
+export async function loadSebWritingContext(organizationId: string, accountId?: string) {
     if (!organizationId) throw new Error('Organization is required');
     const since = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
     const [organization, brandVoice, sebBrandKnowledge, recentPosts] = await Promise.all([
@@ -18,9 +18,10 @@ export async function loadSebWritingContext(organizationId: string) {
             },
         }),
         db.post.findMany({
-            where: { organizationId, status: 'PUBLISHED', caption: { not: '' }, publishedAt: { gte: since } },
+            where: { organizationId, ...(accountId ? { socialAccountId: accountId } : {}),
+                status: 'PUBLISHED', caption: { not: '' }, publishedAt: { gte: since } },
             orderBy: [{ publishedAt: 'desc' }, { id: 'desc' }],
-            take: SEB_WRITING_POST_LIMIT,
+            take: accountId ? 3 : SEB_WRITING_POST_LIMIT,
             select: { id: true, caption: true, platform: true, publishedAt: true },
         }),
     ]);

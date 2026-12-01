@@ -22,6 +22,19 @@ services:
       - secrets_data:/secrets
     restart: "no"
 
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: migrate
+    pull_policy: build
+    restart: "no"
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-socialiseit}@socialiseit-postgres:5432/${POSTGRES_DB:-socialiseit}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # ---------------------------------------------------------------------------
   # Next.js Web Application
   # ---------------------------------------------------------------------------
@@ -58,6 +71,8 @@ services:
       - S3_BUCKET=${S3_BUCKET:-socialiseit}
     depends_on:
       init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy
@@ -98,6 +113,8 @@ services:
       # ENCRYPTION_KEY also auto-loaded from /secrets/.env if not set above
     depends_on:
       init:
+        condition: service_completed_successfully
+      migrate:
         condition: service_completed_successfully
       postgres:
         condition: service_healthy

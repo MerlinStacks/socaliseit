@@ -7,6 +7,7 @@
  */
 
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { db } from '@/lib/db';
 import { reschedulePost, retryFailedPost, schedulePublishReminder, cancelPublishReminder, schedulePost, withPostPublishLock, replacePostScheduleLocked } from '@/lib/queue';
 import { getPublishingStatus, PublishingConflictError } from '@/lib/publishing-status';
@@ -19,6 +20,7 @@ import { pendingTikTokId } from '@/lib/services/tiktok-pending';
 import { findDuplicatePlatforms, findScheduleConflict, formatScheduleConflictError } from '@/lib/schedule-conflicts';
 import crypto from 'crypto';
 import { UserTagsSchema, SubtitleTracksSchema, validatePublishingMetadata } from '@/lib/publishing-metadata';
+import { invalidIntentSchedule, isPostIntent, type PostIntent } from '@/lib/post-intent';
 
 // ---------------------------------------------------------------------------
 // Shared Types
@@ -177,8 +179,9 @@ interface PostWithRelations {
 
 /** Body shape expected by handleUpdatePost */
 interface UpdatePostBody {
+    intent?: PostIntent;
     caption?: string;
-    scheduledAt?: string;
+    scheduledAt?: string | null;
     pillarId?: string;
     firstComment?: string;
     mediaIds?: string[];
@@ -193,6 +196,7 @@ interface UpdatePostBody {
 interface PatchPostBody {
     action?: string;
     scheduledAt?: string;
+    plannedFor?: string;
 }
 
 type TransactionClient = any;
@@ -229,6 +233,8 @@ interface UpdatePostOptions {
     callToAction?: string;
     parsedPlatformSettings: Record<string, PlatformSettingsInput>;
     partialEdit?: boolean;
+    expectedRevision?: string;
+    requireDraft?: boolean;
 }
 
 /** Existing post shape used for scheduling decisions */
@@ -327,20 +333,6 @@ interface PostWithRelations {
     errors: Array<{ errorHuman: string; suggestion: string | null }>;
 }
 
-/** Body shape expected by handleUpdatePost */
-interface UpdatePostBody {
-    caption?: string;
-    scheduledAt?: string;
-    pillarId?: string;
-    firstComment?: string;
-    mediaIds?: string[];
-    platformSettings?: Record<string, PlatformSettingsInput>;
-    platformAccountIds?: string[];
-    autoPublish?: boolean;
-    postType?: string;
-    callToAction?: string;
-}
-
 /** Body shape expected by handlePatchPost */
 interface PatchPostBody {
     action?: string;
@@ -392,7 +384,8 @@ export async function handleGetPost(ctx: HandlerContext) {
             analytics: true,
             media: {
                 include: {
-                    media: { select: { id: true, url: true, thumbnailUrl: true, mimeType: true, size: true, filename: true, transcodeStatus: true } }
+                    media: { select: { id: true, url: true, thumbnailUrl: true, mimeType: true, size: true,
+                        width: true, height: true, filename: true, transcodeStatus: true } }
                 },
                 orderBy: { order: 'asc' as const }
             },
@@ -486,6 +479,8 @@ export async function handleGetPost(ctx: HandlerContext) {
             customThumbnailUrl: pm.customThumbnailUrl || undefined,
             type: pm.media.mimeType.startsWith('video/') ? 'video' : 'image',
             size: pm.media.size,
+            width: pm.media.width,
+            height: pm.media.height,
             filename: pm.media.filename,
             transcodeStatus: pm.media.transcodeStatus ?? null,
         })),
@@ -509,12 +504,16 @@ export async function handleGetPost(ctx: HandlerContext) {
  * Why: Handles edit mode from compose page, updating all post data
  * including media and platform-specific settings.
  */
-type McpPostUpdate = { keyId: string; canSchedule: boolean; settings?: PlatformSettingsInput };
+type McpPostUpdate = { keyId: string; canSchedule: boolean; settings?: PlatformSettingsInput; expectedRevision?: string; draftPlannedAt?: Date | null };
+
+class DraftRevisionConflict extends Error {}
 
 export async function handleUpdatePost(ctx: HandlerContext, body: UpdatePostBody, mcp?: McpPostUpdate) {
     try {
         return await withPostPublishLock(ctx.id, () => handleUpdatePostLocked(ctx, body, mcp));
     } catch (error) {
+        if (error instanceof DraftRevisionConflict) return NextResponse.json({ code: 'revision_conflict', status: 409,
+            error: 'The draft changed since you read it. Read it again with get_draft and reconcile before submitting a new edit.' }, { status: 409 });
         if (error instanceof PublishingConflictError) {
             return NextResponse.json({ error: error.message }, { status: 409 });
         }
@@ -524,6 +523,10 @@ export async function handleUpdatePost(ctx: HandlerContext, body: UpdatePostBody
 
 /** Keep the read, content write, and schedule compensation under the same lock. */
 async function handleUpdatePostLocked(ctx: HandlerContext, body: UpdatePostBody, mcp?: McpPostUpdate) {
+    if (!body || typeof body !== 'object' || Array.isArray(body) || (body.intent !== undefined &&
+        (!isPostIntent(body.intent) || invalidIntentSchedule(body.intent, body.scheduledAt)))) {
+        return NextResponse.json({ error: 'Invalid post action or scheduled time' }, { status: 400 });
+    }
     const postWithMedia = mcp ? await db.post.findUnique({
         where: { id: ctx.id, organizationId: ctx.organizationId },
         include: { media: { orderBy: { order: 'asc' }, include: { media: { select: { id: true } } } } },
@@ -550,7 +553,19 @@ async function handleUpdatePostLocked(ctx: HandlerContext, body: UpdatePostBody,
         autoPublish, postType, callToAction,
     } = body;
 
-    const contentOnly = mcp && scheduledAt === undefined;
+    const savingDraft = body.intent === 'save_draft';
+    // Old composers used an omitted date for Save Changes. Neither that nor
+    // the explicit save action may create a new publishing job.
+    const contentOnly = (mcp && scheduledAt === undefined) || savingDraft ||
+        (!body.intent && scheduledAt === undefined && autoPublish !== true);
+    const plannedAt = mcp?.draftPlannedAt;
+    const changingPlan = plannedAt !== undefined;
+    if (changingPlan && (!contentOnly || existing.status !== 'DRAFT' || existing.platformPostId)) {
+        return NextResponse.json({ error: 'A planning date can only be changed on a draft. Use schedule_post to change a publishing schedule.' }, { status: 409 });
+    }
+    if (contentOnly && !mcp && existing.status === 'SCHEDULED' && !existing.scheduledAt) {
+        return NextResponse.json({ error: 'Immediate publishing is already queued. Wait for it to finish before editing.' }, { status: 409 });
+    }
     if (mcp && postWithMedia) {
         const futureSchedule = existing.status === 'SCHEDULED'
             && existing.scheduledAt && existing.scheduledAt.getTime() > Date.now();
@@ -560,6 +575,7 @@ async function handleUpdatePostLocked(ctx: HandlerContext, body: UpdatePostBody,
         if ((!contentOnly || (futureSchedule && existing.autoPublish)) && !mcp.canSchedule) {
             return NextResponse.json({ error: 'Automatic scheduling permission required' }, { status: 403 });
         }
+        if (mcp.expectedRevision && existing.updatedAt.toISOString() !== mcp.expectedRevision) throw new DraftRevisionConflict();
         const account = await db.socialAccount.findFirst({
             where: { id: existing.socialAccountId ?? '', organizationId: ctx.organizationId, isActive: true, platform: { not: 'MANUAL' } },
             select: { platform: true },
@@ -592,7 +608,7 @@ async function handleUpdatePostLocked(ctx: HandlerContext, body: UpdatePostBody,
     }
 
     // Why: When scheduledAt is undefined (not sent), preserve existing value
-    const newScheduledAt = scheduledAt !== undefined
+    const newScheduledAt = changingPlan ? plannedAt : contentOnly ? existing.scheduledAt : body.intent === 'publish_now' ? null : scheduledAt !== undefined
         ? (scheduledAt ? new Date(scheduledAt) : null)
         : existing.scheduledAt;
 
@@ -639,7 +655,15 @@ async function handleUpdatePostLocked(ctx: HandlerContext, body: UpdatePostBody,
     }
 
     const effectiveAutoPublish = autoPublish !== undefined ? autoPublish === true : existing.autoPublish;
-    const schedulingAutoPublish = parsedPlatformSettings[existing.socialAccountId || '']?.autoPublish ?? effectiveAutoPublish;
+    if (!contentOnly && existing.platform === 'MANUAL' && !newScheduledAt && (body.intent === 'publish_now' || autoPublish === true)) {
+        return NextResponse.json({ error: 'Manual accounts only support reminders' }, { status: 400 });
+    }
+    const schedulingAutoPublish = changingPlan ? false : contentOnly ? existing.autoPublish : existing.platform === 'MANUAL' ? false : body.intent === 'publish_now' ? true :
+        Boolean((newScheduledAt || autoPublish === true) && (parsedPlatformSettings[existing.socialAccountId || '']?.autoPublish ?? effectiveAutoPublish));
+    const existingSettings = parsedPlatformSettings[existing.socialAccountId || ''];
+    if (existingSettings) {
+        parsedPlatformSettings[existing.socialAccountId || ''] = { ...existingSettings, autoPublish: schedulingAutoPublish };
+    }
 
     let newStatus: import('@/generated/prisma/enums').PostStatus = existing.status as import('@/generated/prisma/enums').PostStatus;
     const hasFutureSchedule = newScheduledAt && newScheduledAt.getTime() > Date.now();
@@ -657,8 +681,10 @@ async function handleUpdatePostLocked(ctx: HandlerContext, body: UpdatePostBody,
     const updatedPost = await db.$transaction(async (tx) => {
         return updatePost(tx, ctx.id, existing as unknown as PostWithRelations, {
             caption, newScheduledAt, newStatus, pillarId,
-            firstComment, mediaIds, effectiveAutoPublish,
+            firstComment, mediaIds, effectiveAutoPublish: schedulingAutoPublish,
             postType, callToAction, parsedPlatformSettings, partialEdit: Boolean(mcp),
+            // Never let a planning edit race a promotion to an actual schedule, even for old clients.
+            expectedRevision: mcp?.expectedRevision ?? (changingPlan ? existing.updatedAt.toISOString() : undefined), requireDraft: changingPlan,
         });
     });
 
@@ -706,7 +732,8 @@ async function handleUpdatePostLocked(ctx: HandlerContext, body: UpdatePostBody,
                         mediaIds: (parsedPlatformSettings[account.id]?.mediaIds?.length
                             ? parsedPlatformSettings[account.id].mediaIds
                             : effectiveMediaIds) as string[],
-                        scheduledAt: newScheduledAt?.toISOString() ?? undefined,
+                        intent: contentOnly ? 'save_draft' : body.intent,
+                        scheduledAt: contentOnly ? undefined : newScheduledAt?.toISOString(),
                         pillarId: pillarId || existing.pillarId || undefined,
                         autoPublish: parsedPlatformSettings[account.id]?.autoPublish ?? effectiveAutoPublish,
                         firstComment: parsedPlatformSettings[account.id]?.firstComment || firstComment || existing.firstComment || undefined,
@@ -908,6 +935,33 @@ export async function handlePatchPost(ctx: HandlerContext, body: PatchPostBody) 
         return handleReschedule(ctx, post, scheduledAt);
     }
 
+    // A drag of a dated draft must not promote it to a reminder or publishing schedule.
+    if (action === 'move_draft') {
+        const parsed = z.iso.datetime({ offset: true }).safeParse(body.plannedFor);
+        if (!parsed.success || !Number.isFinite(Date.parse(parsed.data))) return NextResponse.json({ error: 'A valid planning timestamp with timezone is required' }, { status: 400 });
+        const { publishingMember } = await import('@/lib/mcp/auth');
+        const member = await publishingMember(ctx.organizationId, ctx.userId);
+        if (!member?.permissions.includes('posts.edit')) return NextResponse.json({ error: 'Draft editing permission required' }, { status: 403 });
+        const at = new Date(parsed.data);
+        try {
+            const moved = await withPostPublishLock(ctx.id, () => db.$transaction(async tx => {
+                const { count } = await tx.post.updateMany({
+                    where: { id: ctx.id, organizationId: ctx.organizationId, status: 'DRAFT', platformPostId: null, updatedAt: post.updatedAt },
+                    data: { scheduledAt: at, autoPublish: false, updatedAt: new Date(Math.max(Date.now(), post.updatedAt.getTime() + 1)) },
+                });
+                if (count) await tx.activity.create({ data: { organizationId: ctx.organizationId, userId: ctx.userId, userName: ctx.userName,
+                    action: 'updated', resourceType: 'post', resourceId: ctx.id, resourceName: sanitizeForDb(post.caption, 50), details: `Draft planned for ${at.toISOString()}` } });
+                return count;
+            }));
+            if (!moved) return NextResponse.json({ error: 'Draft changed. Refresh the calendar before moving it.' }, { status: 409 });
+            invalidatePostCaches(ctx.organizationId);
+            return NextResponse.json({ id: ctx.id, status: 'draft', plannedFor: at.toISOString(), scheduledAt: null });
+        } catch (error) {
+            if (error instanceof PublishingConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
+            throw error;
+        }
+    }
+
     if (action === 'retry') {
         return handleRetry(ctx, post);
     }
@@ -1037,7 +1091,9 @@ async function updatePost(tx: TransactionClient, id: string, existing: PostWithR
         : (opts.firstComment ?? existing.firstComment ?? null);
 
     const post = await tx.post.update({
-        where: { id },
+        // Other writers (including Seb) need not take the Composer lock. Compare at the database write too.
+        where: { id, ...(opts.expectedRevision ? { organizationId: existing.organizationId, updatedAt: new Date(opts.expectedRevision) } : {}),
+            ...(opts.requireDraft ? { status: 'DRAFT', platformPostId: null } : {}) },
         data: {
             caption: opts.caption ?? existing.caption,
             scheduledAt: opts.newScheduledAt,
@@ -1048,7 +1104,7 @@ async function updatePost(tx: TransactionClient, id: string, existing: PostWithR
             postType: effectivePostType,
             callToAction: effectiveCallToAction,
             customMediaIds: effectiveMediaIds ?? existing.customMediaIds,
-            updatedAt: new Date(),
+            updatedAt: new Date(Math.max(Date.now(), (existing.updatedAt?.getTime() ?? 0) + 1)),
             location: acctSettings.location !== undefined ? (acctSettings.location || null) : existing.location,
             pinTitle: acctSettings.pinTitle !== undefined ? (acctSettings.pinTitle || null) : existing.pinTitle,
             pinLink: acctSettings.pinLink !== undefined ? (acctSettings.pinLink || null) : existing.pinLink,
@@ -1084,6 +1140,9 @@ async function updatePost(tx: TransactionClient, id: string, existing: PostWithR
             isTrialReel: acctSettings.isTrialReel ?? existing.isTrialReel,
             notifyDeviceIds: acctSettings.notifyDeviceIds ?? existing.notifyDeviceIds,
         },
+    }).catch((error: unknown) => {
+        if (opts.expectedRevision && error && typeof error === 'object' && 'code' in error && error.code === 'P2025') throw new DraftRevisionConflict();
+        throw error;
     });
 
     if (effectiveMediaIds) {
@@ -1138,7 +1197,7 @@ async function handleSchedulingChanges(
     // AND autoPublish was false. This meant toggling autoPublish from true→false
     // without changing the schedule left the old BullMQ auto-publish job alive.
     // Now we also proceed when autoPublish itself changed.
-    if (!scheduledAtChanged && !autoPublishChanged && opts.autoPublish !== true) return;
+    if (!scheduledAtChanged && !autoPublishChanged && opts.autoPublish !== true && !(existing.status === 'DRAFT' && opts.newScheduledAt)) return;
 
     await replacePostScheduleLocked(postId, organizationId, {
         scheduledAt: opts.newScheduledAt, autoPublish: opts.autoPublish,

@@ -14,7 +14,7 @@ import {
     type PostType,
     formatPostType,
 } from '@/lib/platform-config';
-import { PlatformIcon } from './profile-selector';
+import { PlatformIcon, type SocialAccount } from './profile-selector';
 import { ProductTagging, type ProductTag } from './product-tagging';
 import type { MediaItem } from './platform-editor';
 
@@ -98,19 +98,11 @@ interface YouTubePlaylist {
     itemCount?: number;
 }
 
-interface PinterestBoard {
-    id: string;
-    name: string;
-    description?: string;
-    privacy: 'PUBLIC' | 'SECRET' | 'PROTECTED';
-    pinCount?: number;
-}
-
 interface CustomizationPanelProps {
     platforms: Platform[];
-    activePlatform: Platform;
+    activeAccount: Pick<SocialAccount, 'id' | 'name' | 'platform'>;
     onActivePlatformChange: (platform: Platform) => void;
-    settings: Record<Platform, PlatformSettings>;
+    settings: PlatformSettings;
     onSettingsChange: (platform: Platform, settings: Partial<PlatformSettings>) => void;
     caption: string;
     media: MediaItem[];
@@ -120,8 +112,6 @@ interface CustomizationPanelProps {
     firstComment?: string;
     /** Callback to update global first comment */
     onFirstCommentChange?: (value: string) => void;
-    /** Why: We need platform info to resolve the correct account for platform-specific API calls (boards, playlists). */
-    selectedAccounts?: Array<{ id: string; platform: string }>;
     /** Whether carousel mode is forced (multiple media selected) */
     isCarouselMode?: boolean;
     /** Whether YouTube Short mode is forced (video under 60s) */
@@ -137,9 +127,9 @@ interface CustomizationPanelProps {
  */
 export function CustomizationPanel({
     platforms,
-    activePlatform,
+    activeAccount,
     onActivePlatformChange,
-    settings,
+    settings: activeSettings,
     onSettingsChange,
     caption,
     media,
@@ -147,15 +137,14 @@ export function CustomizationPanel({
     onMediaChange,
     firstComment,
     onFirstCommentChange,
-    selectedAccounts = [],
     isCarouselMode = false,
     isYouTubeShortMode = false,
     onPublishBlock,
     className,
 }: CustomizationPanelProps) {
+    const { id: accountId, platform: activePlatform } = activeAccount;
     const activeSpec = PLATFORM_SPECS[activePlatform];
     const hasConnectedShop = useConnectedShop(activePlatform);
-    const activeSettings = settings[activePlatform] || { postType: 'feed' as PostType, autoPublish: true };
     const taggingMedia = activeSettings.mediaOverride?.length
         ? activeSettings.mediaOverride.flatMap(id => media.filter(item => item.id === id))
         : media;
@@ -168,19 +157,16 @@ export function CustomizationPanel({
     // Platform-specific data fetching
     const [youtubePlaylists, setYoutubePlaylists] = useState<YouTubePlaylist[]>([]);
     const [loadingPlaylists, setLoadingPlaylists] = useState(false);
-    const [pinterestBoards, setPinterestBoards] = useState<PinterestBoard[]>([]);
-    const [loadingBoards, setLoadingBoards] = useState(false);
 
     useEffect(() => {
-        const youtubeAccount = selectedAccounts.find(a => a.platform === 'youtube');
-        if (activePlatform !== 'youtube' || !youtubeAccount) {
+        if (activePlatform !== 'youtube') {
             setYoutubePlaylists([]);
             return;
         }
         const fetchPlaylists = async () => {
             setLoadingPlaylists(true);
             try {
-                const res = await fetch(`/api/platforms/youtube/playlists?accountId=${youtubeAccount.id}`);
+                const res = await fetch(`/api/platforms/youtube/playlists?accountId=${accountId}`);
                 if (!res.ok) {
                     showErrorToast(new Error(`HTTP ${res.status}`), 'Failed to fetch YouTube playlists');
                     setYoutubePlaylists([]);
@@ -195,51 +181,7 @@ export function CustomizationPanel({
             }
         };
         fetchPlaylists();
-    }, [activePlatform, selectedAccounts]);
-
-    const fetchPinterestBoards = async (refresh = false, signal?: AbortSignal) => {
-        const pinterestAccount = selectedAccounts.find(a => a.platform === 'pinterest');
-        if (activePlatform !== 'pinterest' || !pinterestAccount) {
-            setPinterestBoards([]);
-            return;
-        }
-        const accountId = pinterestAccount.id;
-        setLoadingBoards(true);
-        try {
-            const url = `/api/platforms/pinterest/boards?accountId=${accountId}${refresh ? '&refresh=true' : ''}`;
-            const res = await fetch(url, { signal });
-            const data = await res.json();
-
-            // Bail if this request was superseded by a newer one
-            if (signal?.aborted) return;
-
-            if (!res.ok) {
-                showErrorToast(
-                    new Error(data.error || `Pinterest API error (${res.status})`),
-                    'Failed to load Pinterest boards'
-                );
-                setPinterestBoards([]);
-                return;
-            }
-
-            if (data.boards) setPinterestBoards(data.boards);
-        } catch (err) {
-            // Ignore aborted requests — they're expected during rapid switching
-            if (err instanceof DOMException && err.name === 'AbortError') return;
-            showErrorToast(err, 'Failed to fetch Pinterest boards');
-        } finally {
-            if (!signal?.aborted) setLoadingBoards(false);
-        }
-    };
-
-    useEffect(() => {
-        const controller = new AbortController();
-        fetchPinterestBoards(false, controller.signal);
-        // Why: Aborting prevents stale responses from overwriting fresh state
-        // when the user switches accounts faster than the API responds.
-        return () => controller.abort();
-    }, [activePlatform, selectedAccounts]);
-
+    }, [activePlatform, accountId]);
 
     const handleSettingChange = <K extends keyof PlatformSettings>(key: K, value: PlatformSettings[K]) => {
         onSettingsChange(activePlatform, { [key]: value });
@@ -409,11 +351,9 @@ export function CustomizationPanel({
                 {/* Pinterest Settings */}
                 {activePlatform === 'pinterest' && (
                     <PinterestSettings
+                        account={activeAccount}
                         settings={activeSettings}
                         onSettingChange={handleSettingChange}
-                        boards={pinterestBoards}
-                        loadingBoards={loadingBoards}
-                        onRefreshBoards={() => fetchPinterestBoards(true)}
                     />
                 )}
 
@@ -422,7 +362,7 @@ export function CustomizationPanel({
                     <TikTokSettings
                         settings={activeSettings}
                         onSettingChange={handleSettingChange}
-                        accountId={selectedAccounts.find(a => a.platform === 'tiktok')?.id}
+                        accountId={accountId}
                         postType={activeSettings.postType}
                         media={media}
                         onPublishBlock={onPublishBlock}

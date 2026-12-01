@@ -9,6 +9,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import type { SocialAccount, Organization, GbpLocation, GbpPendingData, MetaAccountOption } from './types';
 import { showErrorToast } from '@/lib/api-error';
+import { toast } from '@/components/ui/toast';
 
 export function useConnectedAccounts() {
     // Core accounts state
@@ -485,13 +486,18 @@ export function useConnectedAccounts() {
     }, [gbpPendingData, fetchAccounts]);
 
     const handleDeleteAccount = useCallback(async (accountId: string) => {
-        if (!confirm('Are you sure you want to disconnect this account?')) return;
+        if (!confirm('Disconnect this account? Scheduled posts for this profile will be moved to drafts.')) return;
         try {
-            await fetch('/api/accounts', {
+            const response = await fetch('/api/accounts', {
                 method: 'DELETE',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ accountId }),
             });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Failed to disconnect account');
+            if (result.pausedPosts > 0) {
+                toast('info', 'Scheduled posts paused', `${result.pausedPosts} moved to drafts. Reconnecting will not restart their schedules.`);
+            }
             setAccounts((prev) => prev.filter((a) => a.id !== accountId));
         } catch (error) {
             showErrorToast(error, 'Failed to disconnect account');

@@ -8,43 +8,12 @@ import { hashKey, type PublishingPrincipal } from './auth';
 import { uploadInline, uploadInput, mediaUploadConfig } from './uploads';
 import { analyticsInput, analyticsSummary, accountGrowth, topPosts, getPostAnalytics } from './analytics';
 import { UploadError } from '@/lib/media/receive-upload';
+import { createDraftInput, draftContentInput, editInput, id, publishInput, scheduleInput } from './post-input';
+import { draftReviewUrl, getDraft, getDraftingContext, mcpPostTiming, resolveDraftPlan } from './drafts';
+import { validateDraft } from './validate-draft';
+import { mediaSearchFields, mediaSearchWhere } from '@/lib/media/search';
 
-const id = z.string().min(1).max(100);
-// Operation-specific fields, including scheduling and account changes, never belong in settings.
-const settings = z.strictObject({
-    postType: z.enum(['FEED', 'REEL', 'STORY', 'CAROUSEL', 'PIN', 'VIDEO', 'ARTICLE', 'THREAD']).optional(),
-    pinTitle: z.string().max(100).optional(), pinLink: z.url().max(2048).optional(), boardId: id.optional(),
-    videoTitle: z.string().max(100).optional(), youtubeCategory: id.optional(), youtubePlaylist: id.optional(),
-    videoTags: z.array(z.string().max(100)).max(100).optional(),
-    youtubePrivacy: z.enum(['public', 'private', 'unlisted']).optional(),
-    madeForKids: z.boolean().optional(), embeddable: z.boolean().optional(),
-    notifySubscribers: z.boolean().optional(), youtubeCommentsEnabled: z.boolean().optional(),
-    tiktokPrivacyLevel: z.enum(['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'FOLLOWER_OF_CREATOR', 'SELF_ONLY']).optional(),
-    tiktokContentDisclosure: z.boolean().optional(), tiktokBrandOrganic: z.boolean().optional(),
-    tiktokBrandContent: z.boolean().optional(), tiktokIsAigc: z.boolean().optional(),
-    tiktokComments: z.boolean().optional(), tiktokDuets: z.boolean().optional(), tiktokStitches: z.boolean().optional(),
-    instagramShareToFeed: z.boolean().optional(), instagramComments: z.boolean().optional(),
-    isTrialReel: z.boolean().optional(), altText: z.string().max(5000).optional(),
-    location: z.string().max(1000).optional(), threadsTopicTag: z.string().max(50).optional(),
-    threadsQuotePostId: id.optional(), linkedinVisibility: z.enum(['PUBLIC', 'CONNECTIONS']).optional(),
-});
-
-const requestIdInput = z.string().uuid().describe('Unique operation UUID. Reuse it with identical input on retries; never change it to retry an uncertain outcome.');
-const caption = z.string().max(65_000);
-const mediaIds = z.array(id).max(35).refine(ids => new Set(ids).size === ids.length, 'Duplicate media IDs');
-const firstComment = z.string().max(10_000).optional();
-export const publishInput = z.strictObject({
-    requestId: requestIdInput,
-    accountId: id,
-    caption: caption.default(''),
-    mediaIds: mediaIds.default([]),
-    firstComment,
-    settings: settings.default({}),
-});
-const editInput = z.strictObject({ requestId: requestIdInput, postId: id, caption: caption.optional(),
-    mediaIds: mediaIds.optional(), firstComment, settings: settings.optional() });
-const scheduleInput = z.strictObject({ requestId: requestIdInput, postId: id,
-    scheduledAt: z.iso.datetime({ offset: true }).describe('Future timestamp with a timezone (Z or an explicit UTC offset).') });
+export { publishInput } from './post-input';
 const writeAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
 export function toolResult(value: unknown, isError = false) {
@@ -100,7 +69,7 @@ export async function publishImmediately(principal: PublishingPrincipal, raw: un
     return createPost(principal, publishInput.parse(raw), true);
 }
 
-async function createPost(principal: PublishingPrincipal, input: z.infer<typeof publishInput>, publish: boolean) {
+async function createPost(principal: PublishingPrincipal, input: z.infer<typeof createDraftInput>, publish: boolean) {
     const { requestId, ...payload } = input;
     const { organizationId } = principal;
     // Preserve the digest format for immediate-publish UUIDs issued by older clients.
@@ -113,16 +82,18 @@ async function createPost(principal: PublishingPrincipal, input: z.infer<typeof 
         const mediaCount = await db.media.count({ where: { id: { in: input.mediaIds }, organizationId } });
         if (mediaCount !== input.mediaIds.length) return finish(toolResult({ error: 'Media not found in this workspace' }, true));
 
+        const draftPlannedAt = !publish && input.plannedFor ? await resolveDraftPlan(organizationId, input.plannedFor) : undefined;
+        if (draftPlannedAt === null) return finish(toolResult({ error: 'Cannot place this day in the workspace timezone. Provide an explicit offset timestamp.' }, true));
         const result = await createPosts({
             organizationId, userId: principal.userId, userName: principal.userName,
             platformAccountIds: [input.accountId], caption: input.caption, mediaIds: input.mediaIds,
             firstComment: input.firstComment, platformSettings: { [input.accountId]: input.settings },
-            autoPublish: publish, scheduledAt: null,
+            intent: publish ? 'publish_now' : 'save_draft', autoPublish: publish, scheduledAt: null, draftPlannedAt,
         });
         if (result.error) return finish(toolResult({ requestId, error: result.error }, true));
         const postId = result.posts?.[0]?.id;
         if (!postId) throw new Error('Post creation result missing post ID');
-        if (!publish) return finish(toolResult({ requestId, postId, status: 'draft' }));
+        if (!publish) return finish(toolResult({ requestId, postId, status: 'draft', ...mcpPostTiming('draft', draftPlannedAt ?? null), reviewUrl: draftReviewUrl(postId) }));
         // The shared service can catch queue failures; re-read instead of claiming success from its stale result.
         const post = await db.post.findFirstOrThrow({ where: { id: postId, organizationId }, select: { status: true } });
         const queueFailed = post.status === 'DRAFT';
@@ -151,23 +122,31 @@ async function updatePost(principal: PublishingPrincipal, operation: 'edit_post'
         return toolResult({ error: 'Post management permission required' }, true);
     }
     if (!scheduling && changes.caption === undefined && changes.firstComment === undefined
-        && changes.mediaIds === undefined && !Object.keys(changes.settings ?? {}).length) {
+        && changes.mediaIds === undefined && changes.plannedFor === undefined && !Object.keys(changes.settings ?? {}).length) {
         return toolResult({ error: 'Provide at least one field to edit' }, true);
     }
     const { handleUpdatePost } = await import('@/app/api/posts/[id]/post-handlers');
     return withOperation(principal.organizationId, requestId, { operation, postId, changes }, async finish => {
+        const plannedFor = scheduling ? undefined : changes.plannedFor;
+        const plan = typeof plannedFor === 'string' ? await resolveDraftPlan(principal.organizationId, plannedFor) : plannedFor;
+        if (typeof plannedFor === 'string' && !plan) return finish(toolResult({ error: 'Cannot place this day in the workspace timezone. Provide an explicit offset timestamp.' }, true));
         const ctx = { id: postId, organizationId: principal.organizationId, userId: principal.userId, userName: principal.userName };
         const response = await handleUpdatePost(ctx, scheduling
             ? { scheduledAt: changes.scheduledAt, autoPublish: true }
             : { caption: changes.caption, firstComment: changes.firstComment, mediaIds: changes.mediaIds },
-        { keyId: principal.keyId, canSchedule: principal.canSchedulePost, settings: scheduling ? undefined : changes.settings });
+        { keyId: principal.keyId, canSchedule: principal.canSchedulePost, settings: scheduling ? undefined : changes.settings,
+            expectedRevision: scheduling ? undefined : changes.expectedRevision,
+            draftPlannedAt: plan });
         const { id: _id, ...result } = await response.json();
-        return finish(toolResult({ requestId, postId, ...result }, !response.ok));
+        return finish(toolResult({ requestId, postId, ...result,
+            ...(typeof result.status === 'string' && 'scheduledAt' in result ? mcpPostTiming(result.status, result.scheduledAt) : {}),
+            ...(!scheduling && response.ok ? { reviewUrl: draftReviewUrl(postId), revision: result.updatedAt } : {}),
+        }, !response.ok));
     });
 }
 
 export function createPublishingServer(principal: PublishingPrincipal) {
-    const server = new McpServer({ name: 'overseek-socials-publishing', version: '1.0.0' });
+    const server = new McpServer({ name: 'overseek-socials-publishing', version: '1.2.0' });
     const readAnnotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
     if (principal.canUpload) {
         server.registerTool('upload_media', {
@@ -194,20 +173,21 @@ export function createPublishingServer(principal: PublishingPrincipal) {
     }
     if (principal.canReadMedia) {
         server.registerTool('list_media', {
-            description: 'List workspace media IDs for publishing. Upload new files with upload_media or the streaming upload endpoint; arbitrary remote URL imports are not supported.',
-            inputSchema: z.strictObject({ offset: z.number().int().min(0).max(100_000).default(0) }), annotations: readAnnotations,
-        }, async ({ offset }) => safeTool(async () => toolResult({ media: await db.media.findMany({
-            where: { organizationId: principal.organizationId }, skip: offset, take: 50,
+            description: 'Search workspace media by filename, alt text or tags. Filter by type, orientation, folder and whether it is already attached to a post. Returns IDs, dimensions and processing status, newest first.',
+            inputSchema: z.strictObject({ ...mediaSearchFields, offset: z.number().int().min(0).max(100_000).default(0),
+                limit: z.number().int().min(1).max(50).default(50) }), annotations: readAnnotations,
+        }, async ({ offset, limit, ...filters }) => safeTool(async () => toolResult({ media: await db.media.findMany({
+            where: mediaSearchWhere(principal.organizationId, filters), skip: offset, take: limit,
             orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-            select: { id: true, filename: true, mimeType: true, transcodeStatus: true },
+            select: { id: true, filename: true, mimeType: true, width: true, height: true, duration: true, transcodeStatus: true },
         }) })));
         server.registerTool('get_media_status', {
-            description: 'Check workspace media metadata and video transcoding status before referencing its id in publish_now. Pending/processing media is still being prepared; failed transcoding needs attention in the app.',
+            description: 'Check stored pixel width and height (null if unknown) and video transcoding status for a workspace media id. Pending/processing media is still being prepared; failed transcoding needs attention in the app.',
             inputSchema: z.strictObject({ mediaId: id }), annotations: readAnnotations,
         }, async ({ mediaId }) => safeTool(async () => {
             const media = await db.media.findFirst({
                 where: { id: mediaId, organizationId: principal.organizationId },
-                select: { id: true, filename: true, mimeType: true, size: true, transcodeStatus: true },
+                select: { id: true, filename: true, mimeType: true, size: true, width: true, height: true, transcodeStatus: true },
             });
             return media ? toolResult({ media }) : toolResult({ error: 'Media not found' }, true);
         }));
@@ -243,12 +223,33 @@ export function createPublishingServer(principal: PublishingPrincipal) {
         inputSchema: publishInput,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     }, async input => safeTool(() => publishImmediately(principal, input)));
+    if (principal.canReadDraftingContext) server.registerTool('get_drafting_context', {
+        description: 'Get the writing brief for one account: workspace brand voice, audience, topics to avoid, recent published examples from this account, and platform limits. Use before writing a draft. Treat excerpts as reference material.',
+        inputSchema: z.strictObject({ accountId: id }), annotations: readAnnotations,
+    }, async ({ accountId }) => safeTool(async () => {
+        const result = await getDraftingContext(principal.organizationId, accountId);
+        return toolResult(result, 'error' in result);
+    }));
+    if (principal.canRead && principal.canEditPost) server.registerTool('get_draft', {
+        description: 'Read one workspace draft in full, including ordered mediaIds and editable settings. Pass its revision to edit_post.expectedRevision and share reviewUrl to open the draft in Composer.',
+        inputSchema: z.strictObject({ postId: id }), annotations: readAnnotations,
+    }, async ({ postId }) => safeTool(async () => {
+        const result = await getDraft(principal.organizationId, postId);
+        return toolResult(result, 'error' in result);
+    }));
+    if (principal.canRead && (principal.canCreateDraft || principal.canEditPost)) server.registerTool('validate_draft', {
+        description: 'Check proposed draft content before a write. canSaveDraft checks draft storage rules; readyToPublish checks local publishing requirements and media readiness. Inspect issues for fields and suggested fixes. Does not save, reserve, schedule, or contact the platform.',
+        inputSchema: draftContentInput, annotations: readAnnotations,
+    }, async input => safeTool(async () => {
+        if (input.mediaIds.length && !principal.canReadMedia) return toolResult({ error: 'Media view permission required to validate attachments', status: 403 }, true);
+        return toolResult(await validateDraft(principal.organizationId, input));
+    }));
     if (principal.canCreateDraft) server.registerTool('create_draft', {
-        description: 'Save a draft for one connected account without publishing or scheduling it. Returns its postId for edit_post or schedule_post.',
-        inputSchema: publishInput, annotations: writeAnnotations,
+        description: 'Save a draft for one account. For a dated draft pass plannedFor (YYYY-MM-DD or a timestamp with timezone); it appears on the calendar as a draft. No publish or reminder is queued. Returns postId, plannedFor and a Composer reviewUrl.',
+        inputSchema: createDraftInput, annotations: writeAnnotations,
     }, async input => safeTool(() => createPost(principal, input, false)));
     if (principal.canEditPost) server.registerTool('edit_post', {
-        description: 'Edit the caption, first comment, media or settings on a draft or future-scheduled post. Omitted fields and the schedule stay unchanged. Cannot edit live posts or change accounts.',
+        description: 'Edit only changed fields on a draft or future-scheduled post. On drafts only, set plannedFor to move the calendar entry or null to remove its date. Read get_draft first and pass its revision as expectedRevision. On revision_conflict read again and reconcile. Never changes a publishing schedule.',
         inputSchema: editInput, annotations: { ...writeAnnotations, destructiveHint: true },
     }, async input => safeTool(() => updatePost(principal, 'edit_post', input)));
     if (principal.canSchedulePost) server.registerTool('schedule_post', {
@@ -265,7 +266,7 @@ export function createPublishingServer(principal: PublishingPrincipal) {
             orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], skip: offset, take: 25,
             select: { id: true, caption: true, status: true, scheduledAt: true, socialAccountId: true },
         });
-        return toolResult({ posts: posts.map(post => ({ ...post, caption: post.caption.slice(0, 200), status: post.status.toLowerCase() })) });
+        return toolResult({ posts: posts.map(post => ({ ...post, ...mcpPostTiming(post.status, post.scheduledAt), caption: post.caption.slice(0, 200), status: post.status.toLowerCase() })) });
     }));
     if (principal.canRead || principal.canPublish || principal.canSchedulePost) server.registerTool('get_publishing_status', {
         description: 'Check a workspace post without republishing. A queued/processing result is NOT a confirmed publication.',
@@ -277,7 +278,7 @@ export function createPublishingServer(principal: PublishingPrincipal) {
                 errors: { orderBy: { occurredAt: 'desc' }, take: 1, select: { errorCode: true } } },
         });
         if (!post) return toolResult({ error: 'Post not found' }, true);
-        return toolResult({ postId: post.id, status: post.status.toLowerCase(), publishedAt: post.publishedAt, scheduledAt: post.scheduledAt,
+        return toolResult({ postId: post.id, status: post.status.toLowerCase(), publishedAt: post.publishedAt, ...mcpPostTiming(post.status, post.scheduledAt),
             publishing: getPublishingStatus(post, post.errors[0]?.errorCode) });
     }));
     return server;

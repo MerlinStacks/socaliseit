@@ -11,6 +11,7 @@ import type { Platform } from '@/lib/platform-config';
 import { createRouteLogger } from '@/lib/logger';
 import crypto from 'crypto';
 import { parseJsonBody } from '@/lib/parse-json-body';
+import { disconnectPublishingAccount } from '@/lib/services/relink-orphaned-posts';
 
 /**
  * GET /api/accounts
@@ -136,24 +137,12 @@ export async function DELETE(request: NextRequest) {
             return NextResponse.json({ error: 'Account ID is required' }, { status: 400 });
         }
 
-        // Verify ownership before deleting
-        const account = await db.socialAccount.findFirst({
-            where: {
-                id: accountId,
-                organizationId: session.user.currentOrganizationId,
-            },
-            select: { id: true },
-        });
-
-        if (!account) {
+        const result = await disconnectPublishingAccount(session.user.currentOrganizationId, accountId);
+        if (!result) {
             return NextResponse.json({ error: 'Account not found' }, { status: 404 });
         }
 
-        await db.socialAccount.delete({
-            where: { id: accountId },
-        });
-
-        return NextResponse.json({ success: true });
+        return NextResponse.json({ success: true, pausedPosts: result.pausedPosts });
     } catch (error) {
         createRouteLogger('API', '/api/accounts').error({ err: error }, 'Failed to disconnect account');
         return NextResponse.json({ error: 'Failed to disconnect account' }, { status: 500 });

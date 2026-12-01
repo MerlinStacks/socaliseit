@@ -25,7 +25,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const principal: PublishingPrincipal = { keyId: 'key1', organizationId: 'org1', userId: 'user1',
-    canCreateDraft: false, canEditPost: false, canSchedulePost: false,
+    canCreateDraft: false, canEditPost: false, canSchedulePost: false, canReadDraftingContext: false,
     userName: 'Uploader', canRead: true, canReadMedia: true, canPublish: true, canUpload: true, canReadAnalytics: false };
 const file = { filename: 'image.png', mimeType: 'image/png', contentBase64: Buffer.from('test file bytes').toString('base64') };
 const bearer = () => ({ Authorization: `Bearer ${generatePublishingKey().key}` });
@@ -167,10 +167,12 @@ describe('upload permissions and streaming endpoint', () => {
             expect(uploaded.isError).toBe(false);
             const content = uploaded.content as { type: string; text: string }[];
             const mediaId = JSON.parse(content[0].text).id;
-            mocks.media.mockResolvedValueOnce({ id: mediaId, mimeType: 'image/png', transcodeStatus: null, size: 15 });
+            mocks.media.mockResolvedValueOnce({ id: mediaId, mimeType: 'image/png', transcodeStatus: null, size: 15, width: 1080, height: 1350 });
             const mediaStatus = await client.callTool({ name: 'get_media_status', arguments: { mediaId } });
-            expect(mediaStatus.isError).toBe(false);
-            expect(mocks.media).toHaveBeenCalledWith(expect.objectContaining({ where: { id: mediaId, organizationId: 'org1' } }));
+            expect(mediaStatus).toMatchObject({ isError: false, content: [{ text: expect.any(String) }] });
+            expect(JSON.parse((mediaStatus.content as { text: string }[])[0].text).media).toMatchObject({ width: 1080, height: 1350 });
+            expect(mocks.media).toHaveBeenCalledWith({ where: { id: mediaId, organizationId: 'org1' },
+                select: expect.objectContaining({ width: true, height: true }) });
             mocks.media.mockResolvedValueOnce(null);
             expect((await client.callTool({ name: 'get_media_status', arguments: { mediaId: 'foreign' } })).isError).toBe(true);
             const published = await client.callTool({ name: 'publish_now', arguments: {

@@ -11,8 +11,10 @@ and publishing worker must be running. Always use HTTPS outside local developmen
 ## Create an API key
 
 As a workspace **owner or admin**, open **Settings → Accounts & Shopping → MCP
-Publishing**, name the integration, select **Allow drafts, scheduling, and editing**
-and/or **Allow media uploads** if needed, and create a key. Copy it immediately: the
+Publishing**, name the integration, and choose a key preset. **Drafting agent**
+grants `read` and `manage_posts`, without publishing, scheduling, or uploads.
+Choose **Read-only** for discovery, or **Publishing integration** for immediate
+publishing with optional post management and uploads. Copy the key immediately: the
 server stores only its SHA-256 digest. Keys created here expire after 90 days.
 Use **Revoke** to disable a key, and create a new one to rotate it. Never put a
 key in a URL, repository, prompt, or frontend bundle. Store it in the calling
@@ -45,7 +47,9 @@ requires the `publish` scope and the issuer's `posts.schedule` and `posts.publis
 permissions. The key-management API can create a `manage_posts` key without a
 `publish` scope if the integration only needs to write drafts.
 
-Example client configuration (exact property names depend on the client):
+Example for Claude Code's `.mcp.json`: replace `YOUR_HOST` with your deployment
+and supply `OVERSEEK_MCP_KEY` through the client's environment. Other clients may
+use different property names or secret-reference syntax.
 
 ```json
 {
@@ -53,7 +57,7 @@ Example client configuration (exact property names depend on the client):
     "overseek-socials": {
       "type": "http",
       "url": "https://YOUR_HOST/api/mcp",
-      "headers": { "Authorization": "Bearer YOUR_PUBLISHING_KEY" }
+      "headers": { "Authorization": "Bearer ${OVERSEEK_MCP_KEY}" }
     }
   }
 }
@@ -67,11 +71,47 @@ header (`application/json, text/event-stream`); the SDK handles this for you.
 Browser cross-origin calls are rejected; this is a server-to-server integration.
 Configure `AUTH_URL` (or `NEXTAUTH_URL`) to the public application URL behind a proxy.
 
+## Use the agent skill
+
+Download the [Overseek Socials skill](../app/public/skills/overseek-socials-mcp/SKILL.md)
+from **Settings → Accounts & Shopping → MCP Publishing → Download the AI agent skill**.
+Save it as `overseek-socials-mcp/SKILL.md` in your client's skills directory
+(for example, `.agents/skills/` in an OpenCode project or `.claude/skills/` in a
+Claude Code project). The skill provides instructions;
+configure the MCP connection separately with a key for the intended workspace.
+
+For **OpenCode V2**, you can load the skill directly from your deployment instead of
+copying it. Merge this example into `opencode.jsonc`, replace `YOUR_HOST` in both
+URLs, and supply `OVERSEEK_MCP_KEY` to OpenCode through your environment or secret manager:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "skills": ["https://YOUR_HOST/skills/"],
+  "mcp": {
+    "servers": {
+      "overseek-socials": {
+        "type": "remote",
+        "url": "https://YOUR_HOST/api/mcp",
+        "oauth": false,
+        "headers": { "Authorization": "Bearer {env:OVERSEEK_MCP_KEY}" }
+      }
+    }
+  }
+}
+```
+
+**First check:** with a read-only key and account view access, ask your agent:
+“Use the Overseek Socials skill to list my connected accounts by platform and handle.”
+It should call `list_accounts` with `{}`. An empty account list is a valid result.
+
 ## Available tools
 
 - `list_accounts`: active connected accounts, excluding manual-only accounts.
-- `list_media`: existing workspace media IDs, MIME types, and filenames; 50 per
-  page, with an optional `offset`. Includes video transcoding status.
+- `list_media`: workspace media IDs, filenames, MIME types, pixel dimensions, duration and
+  transcoding status. Search `query` against filenames, alt text and tags; filter by
+  `type` (image/video/audio), `usage` (used/unused), `folderId` or `orientation`
+  (portrait/landscape/square; excludes unknown dimensions). `limit` is 1–50 (default 50), with optional `offset`.
 - `upload_media`: save file bytes (base64, up to **8 MiB decoded**) to the media
   library. Returns the new media `id` for `publish_now.mediaIds`.
 - `get_media_upload_config`: discover the streaming multipart upload path and
@@ -81,16 +121,27 @@ Configure `AUTH_URL` (or `NEXTAUTH_URL`) to the public application URL behind a 
 - `publish_now`: immediately publish to **one account per operation**. Accepts
   `requestId` (UUID), `accountId`, `caption`, `mediaIds`, optional `firstComment`,
   and optional `settings` (post type and platform-specific publishing options).
-- `create_draft`: same inputs as `publish_now`, but saves an unscheduled draft
-  without publishing. Returns its `postId`.
+- `get_drafting_context`: accepts `accountId`; returns a compact writing brief from workspace
+  brand settings, up to three recent published examples from that account (last 90 days),
+  and platform limits. Unconfigured fields are empty; no pending brand insights are included.
+- `validate_draft`: accepts the content arguments to `create_draft`, **without** a `requestId`.
+  Returns `canSaveDraft`, `readyToPublish`, and `issues` with a `stage`, `severity`, `field`,
+  `code`, `message` and `suggestedFix`. This is a local content check, not an authorization
+  to publish or a guarantee the platform will accept the post. It never reserves a request ID or queues a job.
+- `create_draft`: saves a draft with the usual content fields and an optional `plannedFor`
+  for calendar placement. Returns its `postId`, `plannedFor` and same-origin `reviewUrl`.
+- `get_draft`: accepts `postId`; returns the full caption, first comment, account, ordered
+  `mediaIds`, MCP-editable settings, `plannedFor`, `revision` and `reviewUrl` for a workspace draft.
+  Scheduled, live and unknown posts do not return draft content.
 - `list_unpublished_posts`: find IDs for workspace drafts and future-scheduled
-  posts, with caption previews and schedule times (25 per page; optional `offset`).
+  posts, with caption previews, draft planning times and publishing schedules (25 per page; optional `offset`).
   Requires account read access plus permission to edit or schedule.
 - `edit_post`: accepts `requestId`, `postId`, and one or more of `caption`,
-  `firstComment`, `mediaIds`, or `settings`. Omitted fields are preserved;
+  `firstComment`, `mediaIds`, `settings`, or (drafts only) `plannedFor`. Omitted fields are preserved;
   `mediaIds: []` detaches media from the post without deleting library files.
   Only drafts and future-scheduled posts can be edited. The account and schedule
-  cannot be changed by this tool.
+  cannot be changed by this tool. Send `expectedRevision` from `get_draft` to prevent
+  overwriting a newer edit. Success includes the new `revision` and `reviewUrl`.
 - `schedule_post`: accepts `requestId`, `postId`, and a future `scheduledAt` in
   ISO 8601 format with `Z` or an explicit UTC offset. Automatically publishes an
   existing draft at that time, or moves a future-scheduled post to the new time.
@@ -131,6 +182,40 @@ Example `publish_now` arguments:
 }
 ```
 
+## Draft and review with an agent
+
+Use a **Drafting agent** key. After `list_accounts`, call `get_drafting_context` for the chosen
+account. If an attachment is needed, try `list_media` with e.g.
+`{"query":"launch","type":"image","usage":"unused","orientation":"portrait","limit":5}`.
+Write the copy, then call `validate_draft`. A missing Pinterest board, for instance, is a
+publish-stage issue: the work can still be saved if `canSaveDraft` is true. Call `create_draft`
+with the same content and a fresh operation UUID. Share its `reviewUrl` relative to the
+configured MCP origin (e.g. `/compose?edit=POST_ID`); the reviewer signs into the app normally.
+
+**Dated drafts:** to save “doors open Friday” for December 11 without scheduling it, call
+`create_draft` with `{"accountId":"ACCOUNT_ID","requestId":"NEW_UUID","caption":"Doors open Friday","plannedFor":"2026-12-11"}`.
+A bare date uses **noon in the workspace timezone**; give an ISO timestamp with `Z` or an
+explicit offset for a specific time. The result reports that instant in UTC; the calendar displays
+it in the viewer's timezone. `status` stays `draft`, `scheduledAt` is `null`, and no publish or
+publish-reminder job is created. The date is not a reserved publishing slot. Past dates are allowed.
+To date an existing draft, move it, or clear its date, use `edit_post` on the same `postId`
+with a new `plannedFor` or `null`. Only use `schedule_post` if automatic publication is requested.
+
+This needs no new key scope or database migration. After deploying the updated server,
+reconnect the agent and check `tools/list`: `create_draft.inputSchema.properties` should include
+`plannedFor`. If it does not, the client is still seeing the older tool definition.
+
+For a revision, call `get_draft`, change only what the user requested, and pass its exact
+`revision` as `edit_post.expectedRevision`. On `code: "revision_conflict"` the edit did not
+apply: read again, reconcile the user's change with the latest copy and use a **new** UUID
+for the revised operation. Do not remove the precondition to force the edit. Older clients
+can omit it, but then receive no stale-edit protection. A lost response still uses the
+**original** UUID and identical arguments as described below.
+
+The brief and preflight require both key scopes, `accounts.view`, and `posts.create` or
+`posts.edit`. The brief also requires `settings.view`; checking attachments requires
+`media.view`. Full draft readback requires both scopes plus `accounts.view` and `posts.edit`.
+
 ## Upload a file, then publish it
 
 ### Small files directly through MCP
@@ -160,6 +245,7 @@ Example successful result:
   "id": "NEW_MEDIA_ID",
   "filename": "launch.png",
   "mimeType": "image/png",
+  "dimensions": { "width": 1080, "height": 1350 },
   "transcodeStatus": null
 }
 ```
@@ -168,6 +254,11 @@ Pass `"mediaIds": ["NEW_MEDIA_ID"]` into `publish_now`. The uploaded file also
 appears in the normal workspace media library and can be reused for other posts.
 Uploading alone never creates or publishes a post. Audio storage is supported,
 but each social platform still decides which media types can be published.
+
+For an Instagram draft, check `dimensions.width` in the upload result, or call
+`get_media_status` with the existing `mediaId` and read `media.width` and `media.height`.
+A `null` dimension means the measurement is unavailable. A measured width below
+320 px is too small; check the source file rather than resending the same bytes.
 
 ### Large files via streaming multipart upload
 
@@ -206,7 +297,9 @@ durable operation-UUID duplicate protection described below.
 
 The four analytics tools reuse the dashboard's own aggregation code, so their
 numbers match what the app shows, including the previous-period comparison and
-the platform caveats below. All accept the same arguments:
+the platform caveats below. `get_post_analytics` accepts only `postId`. The three
+period reports (`get_analytics_summary`, `get_account_growth`, and `get_top_posts`)
+accept the same arguments:
 
 ```json
 { "range": "30d", "platform": "instagram" }

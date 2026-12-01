@@ -39,10 +39,19 @@ describe('publishing key settings', () => {
     it('supports a read-only key without publish permission', async () => {
         render(<PublishingKeys organizationId="org1" />);
         fireEvent.change(screen.getByLabelText('Integration name'), { target: { value: 'Reader' } });
-        fireEvent.click(screen.getByRole('checkbox', { name: /Read-only/ }));
+        fireEvent.change(screen.getByLabelText('Key preset'), { target: { value: 'reader' } });
         fireEvent.click(screen.getByRole('button', { name: 'Create API Key' }));
         await screen.findByLabelText('New publishing API key');
         expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).scopes).toEqual(['read']);
+    });
+    it('issues a drafting key without carrying over publishing or upload privileges', async () => {
+        render(<PublishingKeys organizationId="org1" />);
+        fireEvent.change(screen.getByLabelText('Integration name'), { target: { value: 'Copywriter' } });
+        fireEvent.click(screen.getByLabelText('Allow media uploads'));
+        fireEvent.change(screen.getByLabelText('Key preset'), { target: { value: 'drafter' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Create API Key' }));
+        await screen.findByLabelText('New publishing API key');
+        expect(JSON.parse(mocks.fetch.mock.calls[0][1].body).scopes).toEqual(['read', 'manage_posts']);
     });
     it('revokes a key and refreshes the list', async () => {
         render(<PublishingKeys organizationId="org1" />);

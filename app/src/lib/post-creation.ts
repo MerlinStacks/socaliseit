@@ -6,15 +6,19 @@ import type { Prisma } from '@/generated/prisma/client';
 import { sanitizeForDb } from '@/lib/sanitize-string';
 import { type PlatformSettingsInput } from '@/types/platform-settings';
 import { findDuplicatePlatforms, findScheduleConflict, formatScheduleConflictError } from '@/lib/schedule-conflicts';
+import { invalidIntentSchedule, resolveNewPostIntent, type PostIntent } from '@/lib/post-intent';
 
 export interface CreatePostParams {
     organizationId: string;
     userId: string;
     userName: string;
+    intent?: PostIntent;
     caption?: string;
     platformAccountIds: string[];
     mediaIds?: string[];
     scheduledAt?: string | null;
+    /** Calendar placement for an explicit draft. It is never a queue or reminder request. */
+    draftPlannedAt?: Date;
     pillarId?: string | null;
     hashtags?: string[];
     autoPublish?: boolean;
@@ -43,8 +47,15 @@ export interface CreatePostResult {
 /** Transactional callers may create a single draft with a durable id; no jobs run before commit. */
 export async function createPosts(params: CreatePostParams, options?: { transaction: Prisma.TransactionClient; postId: string; validateForAutoPublish?: boolean }): Promise<CreatePostResult> {
     const client = options?.transaction ?? db;
-    if (options && (params.platformAccountIds.length !== 1 || params.autoPublish || params.scheduledAt
-        || Object.values(params.platformSettings ?? {}).some(settings => settings.autoPublish))) {
+    const intent = resolveNewPostIntent(params);
+    if (invalidIntentSchedule(intent, params.scheduledAt)) return { status: 400, error: 'Invalid scheduled time for this post action' };
+    if (params.draftPlannedAt !== undefined && (intent !== 'save_draft' || !(params.draftPlannedAt instanceof Date) || !Number.isFinite(params.draftPlannedAt.getTime()))) {
+        return { status: 400, error: 'A planning date must be a valid date on a draft' };
+    }
+    if (!Array.isArray(params.platformAccountIds) || params.platformAccountIds.length === 0) {
+        return { status: 400, error: 'At least one platform account is required' };
+    }
+    if (options && (params.platformAccountIds.length !== 1 || intent !== 'save_draft')) {
         throw new Error('Transactional post creation requires one unscheduled draft');
     }
     const {
@@ -80,13 +91,11 @@ export async function createPosts(params: CreatePostParams, options?: { transact
         .filter((id: string) => parsedPlatformSettings[id]?.postType?.toUpperCase() !== 'STORY')
         .every((id: string) => parsedPlatformSettings[id]?.caption?.trim());
 
-    const isAutoPublish = autoPublish === true || options?.validateForAutoPublish === true;
+    const shouldAutoPublish = (accountId: string) => intent === 'publish_now' || (intent === 'schedule' &&
+        (parsedPlatformSettings[accountId]?.autoPublish ?? autoPublish) === true);
+    const isAutoPublish = platformAccountIds.some(shouldAutoPublish) || options?.validateForAutoPublish === true;
     if (isAutoPublish && !allPlatformsAreStories && !allNonStoriesHaveCaptions && (!caption || typeof caption !== 'string' || caption.trim() === '')) {
         return { status: 400, error: 'Caption is required' };
-    }
-
-    if (!platformAccountIds || !Array.isArray(platformAccountIds) || platformAccountIds.length === 0) {
-        return { status: 400, error: 'At least one platform account is required' };
     }
 
     const socialAccounts = await client.socialAccount.findMany({
@@ -96,6 +105,9 @@ export async function createPosts(params: CreatePostParams, options?: { transact
 
     if (socialAccounts.length !== platformAccountIds.length) {
         return { status: 400, error: 'One or more platform accounts not found' };
+    }
+    if (intent === 'publish_now' && socialAccounts.some(account => account.platform === 'MANUAL')) {
+        return { status: 400, error: 'Manual accounts only support reminders. Deselect them or schedule a reminder instead.' };
     }
 
     const { validatePostContent } = await import('@/lib/validate-post');
@@ -178,7 +190,7 @@ export async function createPosts(params: CreatePostParams, options?: { transact
             const { resolvePostThumbnails } = await import('@/lib/post-thumbnails');
             const thumbnails = await resolvePostThumbnails(organizationId, settings.customThumbnails);
 
-            const platformAutoPublish = settings.autoPublish !== undefined ? settings.autoPublish : (autoPublish === true);
+            const platformAutoPublish = account.platform !== 'MANUAL' && shouldAutoPublish(account.id);
 
             const post = await client.post.create({
                 data: {
@@ -192,7 +204,8 @@ export async function createPosts(params: CreatePostParams, options?: { transact
                     status: scheduledAt ? 'SCHEDULED' : (platformAutoPublish ? 'SCHEDULED' : 'DRAFT'),
                     // Note: The 'SCHEDULED' status for immediate publish is intentional —
                     // publishNow() transitions it to PUBLISHING when the job runs.
-                    scheduledAt: scheduledAt ? new Date(scheduledAt) : null,
+                    // DRAFT + calendar timestamp is already supported by /api/calendar. Keep scheduling intent separate.
+                    scheduledAt: scheduledAt ? new Date(scheduledAt) : params.draftPlannedAt ?? null,
                     autoPublish: platformAutoPublish,
                     firstComment: postFirstComment,
                     pillarId: pillarId || null,
@@ -295,7 +308,7 @@ export async function createPosts(params: CreatePostParams, options?: { transact
     }
 
     for (const post of createdPosts) {
-        if (options) continue; // Transactional draft creation must never dispatch jobs before commit.
+        if (intent === 'save_draft') continue;
         try {
             // Why (BUG-AUDIT-3): Use per-post autoPublish (set from per-account
             // settings on line 146) instead of the top-level param. This

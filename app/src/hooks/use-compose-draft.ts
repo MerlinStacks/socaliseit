@@ -75,7 +75,10 @@ export interface InitialPostData {
     caption?: string | null;
     firstComment?: string | null;
     platformAccountIds?: (string | null)[];
-    media?: Array<{ id: string; url: string; thumbnailUrl?: string; customThumbnailUrl?: string; type?: string; size?: number }>;
+    media?: Array<{
+        id: string; url: string; thumbnailUrl?: string; customThumbnailUrl?: string; type?: string; size?: number;
+        width?: number | null; height?: number | null; transcodeStatus?: string | null;
+    }>;
     scheduledAt?: string | null;
     platforms?: InitialPostPlatform[];
     latestError?: { message: string; suggestion: string | null } | null;
@@ -133,13 +136,15 @@ export function useComposeDraft({
                 }
 
                 if (post.media && Array.isArray(post.media)) {
-                    setMedia(post.media.map((m: { id: string; url: string; thumbnailUrl?: string; customThumbnailUrl?: string; type?: string; size?: number; transcodeStatus?: string | null }) => ({
+                    setMedia(post.media.map(m => ({
                         id: m.id,
                         url: m.url,
                         thumbnailUrl: m.thumbnailUrl,
                         customThumbnailUrl: m.customThumbnailUrl,
                         type: m.type === 'video' ? 'video' : 'image',
                         size: m.size || 0,
+                        width: m.width ?? undefined,
+                        height: m.height ?? undefined,
                         transcodeStatus: m.transcodeStatus ?? null,
                     })));
                 }

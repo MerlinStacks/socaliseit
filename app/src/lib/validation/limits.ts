@@ -74,6 +74,7 @@ export const PLATFORM_LIMITS = {
         },
     },
     pinterest: {
+        boardName: { max: 50 },
         description: { max: 500 },
         image: {
             aspectRatios: ['2:3'],

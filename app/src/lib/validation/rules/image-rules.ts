@@ -5,8 +5,10 @@
  * Why: Ensures images meet platform requirements to avoid cropping or rejection.
  */
 
-import type { ValidationRule } from '../types';
+import type { MediaInfo, ValidationRule } from '../types';
 import { PLATFORM_LIMITS } from '../limits';
+
+const hasDimensions = (item: MediaInfo) => item.width > 0 && item.height > 0;
 
 /**
  * Image validation rules for all platforms.
@@ -17,8 +19,8 @@ export const imageRules: ValidationRule[] = [
         platform: 'instagram',
         type: 'image',
         check: (ctx) => {
-            const images = ctx.media.filter((m) => m.type === 'image');
-            if (images.length === 0) return { status: 'pass', message: 'No images to validate' };
+            const images = ctx.media.filter((m) => m.type === 'image' && hasDimensions(m));
+            if (images.length === 0) return { status: 'pass', message: 'No image dimensions to check' };
 
             const issues: string[] = [];
 
@@ -57,21 +59,17 @@ export const imageRules: ValidationRule[] = [
             const minWidth = PLATFORM_LIMITS.instagram.image.minWidth;
             const recommended = 1440;
 
-            for (const img of images) {
-                if (img.width < minWidth) {
-                    return {
-                        status: 'error',
-                        message: `Image too small (${img.width}px, min: ${minWidth}px)`,
-                        canAutoFix: false,
-                    };
-                }
-                if (img.width < recommended) {
-                    return {
-                        status: 'warning',
-                        message: `Image resolution ${img.width}px (recommended: ${recommended}px)`,
-                        canAutoFix: true,
-                    };
-                }
+            // Check every measured width before reporting warnings about any one attachment.
+            const tooSmall = images.find(img => img.width > 0 && img.width < minWidth);
+            if (tooSmall) {
+                return { status: 'error', message: `Image too small (${tooSmall.width}px, min: ${minWidth}px)`, canAutoFix: false };
+            }
+            if (images.some(img => !hasDimensions(img))) {
+                return { status: 'warning', message: `Image dimensions unavailable. Check that each image is at least ${minWidth}px wide.` };
+            }
+            const belowRecommended = images.find(img => img.width < recommended);
+            if (belowRecommended) {
+                return { status: 'warning', message: `Image resolution ${belowRecommended.width}px (recommended: ${recommended}px)`, canAutoFix: true };
             }
 
             return { status: 'pass', message: 'Image resolution optimal' };
@@ -124,7 +122,7 @@ export const imageRules: ValidationRule[] = [
         type: 'image',
         postTypes: ['carousel'],
         check: (ctx) => {
-            const images = ctx.media.filter((m) => m.type === 'image');
+            const images = ctx.media.filter((m) => m.type === 'image' && hasDimensions(m));
             if (images.length < 2) return { status: 'pass', message: 'N/A' };
 
             // Calculate aspect ratio of first image as reference

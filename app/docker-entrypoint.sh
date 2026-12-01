@@ -2,10 +2,7 @@
 # =============================================================================
 # SocialiseIT Production Entrypoint
 # =============================================================================
-# Handles:
-# 1. Data migrations (before schema changes)
-# 2. Database schema sync via Prisma
-# 3. Application startup
+# Migrations run in the dedicated Compose service before application startup.
 # =============================================================================
 
 set -e
@@ -55,41 +52,6 @@ UPLOADS_DIR="/app/public/uploads"
 mkdir -p "$UPLOADS_DIR/transcoded"
 chown -R nextjs:nodejs "$UPLOADS_DIR"
 echo "[Entrypoint] Uploads directory ready: $UPLOADS_DIR"
-
-# ---------------------------------------------------------------------------
-# Database Migrations
-# ---------------------------------------------------------------------------
-# The CLI has its own dependency tree so it cannot overwrite Next's runtime.
-PRISMA_CLI="/opt/prisma-cli/node_modules/prisma/build/index.js"
-# Run data migration SQL first (copies org-level settings to global tables)
-# This is idempotent and safe to run multiple times
-if [ -f "./prisma/migrations/data_migration_to_global_settings.sql" ]; then
-    echo "[Entrypoint] Running data migration to global settings..."
-    # Use direct path to prisma since npx is not available in standalone output
-    node "$PRISMA_CLI" db execute --file ./prisma/migrations/data_migration_to_global_settings.sql 2>&1 || echo "[Entrypoint] Data migration skipped (tables may not exist yet)"
-fi
-
-# Sync database schema with Prisma
-echo "[Entrypoint] Syncing database schema..."
-node "$PRISMA_CLI" db push --accept-data-loss 2>&1 || {
-    echo "[Entrypoint] ERROR: Schema sync failed; refusing to start" >&2
-    exit 1
-}
-echo "[Entrypoint] Database sync complete!"
-
-# Post-sync data backfills (run AFTER db push so new columns exist)
-# This migration only fills unset Seb models; db push never runs its SQL.
-echo "[Entrypoint] Preserving legacy Seb model selections..."
-node "$PRISMA_CLI" db execute --file ./prisma/migrations/20260915130000_unify_seb_model/migration.sql 2>&1 || {
-    echo "[Entrypoint] ERROR: Seb model migration failed; refusing to start" >&2
-    exit 1
-}
-
-# Link resized media copies to their originals (idempotent)
-if [ -f "./prisma/migrations/backfill_media_source_links.sql" ]; then
-    echo "[Entrypoint] Linking resized media to originals..."
-    node "$PRISMA_CLI" db execute --file ./prisma/migrations/backfill_media_source_links.sql 2>&1 || echo "[Entrypoint] Media backfill skipped"
-fi
 
 # ---------------------------------------------------------------------------
 # Start Application (drop privileges to nextjs)

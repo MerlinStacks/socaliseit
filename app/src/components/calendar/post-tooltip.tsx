@@ -150,7 +150,7 @@ export function PostTooltip({ post, children }: PostTooltipProps) {
 
                         {/* Footer */}
                         <p className="text-[10px] text-[var(--text-muted)] pt-1 border-t border-[var(--border)]">
-                            {post.isExternal ? 'Synced from platform' : 'Published via web'}
+                            {post.status === 'draft' ? 'Draft · Not scheduled for publication' : post.isExternal ? 'Synced from platform' : post.status === 'published' ? 'Published via web' : 'Managed in Overseek'}
                         </p>
                     </div>
 

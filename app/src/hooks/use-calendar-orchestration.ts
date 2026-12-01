@@ -225,11 +225,12 @@ export function useCalendarOrchestration(options?: {
     const { dragState, handlers: dragHandlers } = useDragDropCalendar({
         onDrop: async (postId, newDate, isCopy) => {
             try {
-                const action = isCopy ? 'duplicate' : 'reschedule';
+                const plannedDraft = Object.values(posts).some(day => day.some(p => p.id === postId && p.status === 'draft' && p.plannedFor));
+                const action = isCopy ? 'duplicate' : plannedDraft ? 'move_draft' : 'reschedule';
                 const response = await fetch(`/api/posts/${postId}`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action, scheduledAt: newDate.toISOString() }),
+                    body: JSON.stringify(action === 'move_draft' ? { action, plannedFor: newDate.toISOString() } : { action, scheduledAt: newDate.toISOString() }),
                 });
                 if (!response.ok) throw new Error(`Failed to ${action}`);
                 await fetchPosts();

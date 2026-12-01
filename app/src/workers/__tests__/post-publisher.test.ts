@@ -28,7 +28,7 @@ const job = (attemptsMade = 0, isRetry = false) => ({
 beforeEach(() => {
     vi.resetAllMocks();
     row = { id: 'post', organizationId: 'org', status: 'SCHEDULED', platformPostId: null,
-        platform: 'FACEBOOK', caption: 'Hello', media: [], socialAccount: { id: 'account', isActive: true } };
+        platform: 'FACEBOOK', caption: 'Hello', media: [], socialAccount: { id: 'account', organizationId: 'org', isActive: true } };
     mocks.post.findUnique.mockImplementation(async () => ({ ...row }));
     mocks.post.update.mockImplementation(async ({ data }) => Object.assign(row, data));
     mocks.post.updateMany.mockImplementation(async ({ where, data }) => {
@@ -46,6 +46,13 @@ beforeEach(() => {
 });
 
 describe('publisher recovery invariants', () => {
+    it('ignores a publish job for a disconnected account even after explicit rescheduling', async () => {
+        row.socialAccountId = 'reconnected-account';
+        row.autoPublish = true;
+        await processPostPublish(job());
+        expect(mocks.publish).not.toHaveBeenCalled();
+        expect(mocks.post.updateMany).not.toHaveBeenCalled();
+    });
     it('ignores a superseded delayed job even while the post remains scheduled', async () => {
         row.scheduledAt = new Date('2027-01-02T09:00:00Z');
         const oldJob = job(); oldJob.data.scheduledAt = '2027-01-01T09:00:00Z';

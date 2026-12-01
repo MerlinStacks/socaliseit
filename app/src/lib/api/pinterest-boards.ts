@@ -1,5 +1,5 @@
 /**
- * Pinterest Board Fetcher (Shared Utility)
+ * Pinterest boards API client
  *
  * Why: Both the API route and the commerce module need paginated board
  * fetching. Centralising here avoids a second, un-paginated copy that
@@ -28,9 +28,6 @@ interface PinterestApiBoardItem {
 interface PinterestBoardsApiResponse {
     items?: PinterestApiBoardItem[];
     bookmark?: string;
-    /** Pinterest error responses include `code` + `message`. */
-    code?: number;
-    message?: string;
 }
 
 /** Cleaned board shape used across the app. */
@@ -45,6 +42,51 @@ export interface PinterestBoard {
 }
 const MAX_BOARDS = 500;
 const PAGE_SIZE = 100;
+
+export class PinterestBoardError extends Error {
+    constructor(readonly status: number, message: string) {
+        super(message);
+    }
+}
+
+function normalizeBoard(item: PinterestApiBoardItem): PinterestBoard {
+    return {
+        id: item.id,
+        name: item.name,
+        description: item.description || undefined,
+        privacy: item.privacy ?? 'PUBLIC',
+        pinCount: item.pin_count,
+        followerCount: item.follower_count,
+        imageUrl: item.media?.image_cover_url,
+    };
+}
+
+async function readBoardResponse<T>(response: Response): Promise<T> {
+    // Pinterest normally returns JSON, but an upstream proxy may return HTML.
+    let data;
+    try { data = await response.json(); } catch { /* handled below */ }
+    if (!response.ok || !data || (data.code && data.message)) {
+        const status = response.status >= 400 ? response.status : 502;
+        const message = typeof data?.message === 'string' ? data.message : `Pinterest API error ${status}: ${response.statusText}`;
+        logger.warn({ status, code: data?.code }, 'Pinterest boards request failed');
+        throw new PinterestBoardError(status, message);
+    }
+    return data as T;
+}
+
+/** The current OAuth grant supports public boards; secret boards need separate scopes. */
+export async function createPinterestBoard(accessToken: string, name: string): Promise<PinterestBoard> {
+    const response = await fetch(`${PINTEREST_API_URL}/boards`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, privacy: 'PUBLIC' }),
+    });
+    const item = await readBoardResponse<PinterestApiBoardItem>(response);
+    if (typeof item.id !== 'string' || !item.id || typeof item.name !== 'string' || !item.name) {
+        throw new PinterestBoardError(502, 'Pinterest did not return the created board.');
+    }
+    return normalizeBoard(item);
+}
 
 /**
  * Fetch all boards for a Pinterest account via v5 API with pagination.
@@ -72,40 +114,9 @@ export async function fetchPinterestBoardsDirect(
             headers: { Authorization: `Bearer ${accessToken}` },
         });
 
-        // Guard against non-JSON error pages (e.g. 502 HTML from a proxy)
-        if (!response.ok) {
-            const text = await response.text().catch(() => '(unreadable body)');
-            logger.error(
-                { status: response.status, statusText: response.statusText, body: text.slice(0, 500) },
-                'Pinterest boards API returned non-OK response'
-            );
-            throw new Error(
-                `Pinterest API error ${response.status}: ${response.statusText}`
-            );
-        }
-
-        const data: PinterestBoardsApiResponse = await response.json();
-
-        if (data.code && data.message) {
-            logger.error(
-                { code: data.code, message: data.message },
-                'Pinterest boards API returned an error payload'
-            );
-            throw new Error(data.message);
-        }
-
+        const data = await readBoardResponse<PinterestBoardsApiResponse>(response);
         if (data.items) {
-            boards.push(
-                ...data.items.map((item) => ({
-                    id: item.id,
-                    name: item.name,
-                    description: item.description || undefined,
-                    privacy: item.privacy,
-                    pinCount: item.pin_count,
-                    followerCount: item.follower_count,
-                    imageUrl: item.media?.image_cover_url,
-                }))
-            );
+            boards.push(...data.items.map(normalizeBoard));
         }
 
         bookmark = data.bookmark;

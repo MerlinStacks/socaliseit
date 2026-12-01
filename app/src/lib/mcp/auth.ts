@@ -40,6 +40,7 @@ export async function authenticatePublishingKey(request: Request) {
         && member.permissions.includes(PERMISSIONS.POSTS_SCHEDULE)
         && member.permissions.includes(PERMISSIONS.POSTS_PUBLISH);
     const canRead = key.scopes.includes('read') && member.permissions.includes(PERMISSIONS.ACCOUNTS_VIEW);
+    const canReadDraftingContext = canRead && (canCreateDraft || canEditPost) && member.permissions.includes(PERMISSIONS.SETTINGS_VIEW);
     const canReadMedia = key.scopes.includes('read') && member.permissions.includes(PERMISSIONS.MEDIA_VIEW);
     const canUpload = key.scopes.includes('upload') && member.permissions.includes(PERMISSIONS.MEDIA_UPLOAD);
     const canReadAnalytics = key.scopes.includes('read') && member.permissions.includes(PERMISSIONS.ANALYTICS_VIEW);
@@ -47,7 +48,7 @@ export async function authenticatePublishingKey(request: Request) {
         && !canCreateDraft && !canEditPost && !canSchedulePost) return null;
     return { keyId: key.id, organizationId: key.organizationId, userId: key.userId,
         userName: member.user.name || 'MCP integration', canPublish, canRead, canReadMedia, canUpload, canReadAnalytics,
-        canCreateDraft, canEditPost, canSchedulePost };
+        canCreateDraft, canEditPost, canSchedulePost, canReadDraftingContext };
 }
 
 export type PublishingPrincipal = NonNullable<Awaited<ReturnType<typeof authenticatePublishingKey>>>;

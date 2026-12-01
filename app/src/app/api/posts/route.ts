@@ -11,6 +11,7 @@ import { logger } from '@/lib/logger';
 import crypto from 'crypto';
 import { sanitizeForDb } from '@/lib/sanitize-string';
 import { type PlatformSettingsInput } from '@/types/platform-settings';
+import { isPostIntent } from '@/lib/post-intent';
 
 type IdempotencyResult = {
     status: number;
@@ -148,6 +149,9 @@ export async function POST(request: NextRequest) {
     }
 
     const idempotencyKey = request.headers.get('x-idempotency-key')?.trim();
+    if (!body || typeof body !== 'object' || Array.isArray(body) || (body.intent !== undefined && !isPostIntent(body.intent))) {
+        return NextResponse.json({ error: 'Invalid post action or payload' }, { status: 400 });
+    }
     if (idempotencyKey) {
         const now = Date.now();
         cleanIdempotencyCache(now);
@@ -172,6 +176,7 @@ export async function POST(request: NextRequest) {
             organizationId,
             userId,
             userName,
+            intent: body.intent,
             caption: body.caption,
             platformAccountIds: body.platformAccountIds,
             mediaIds: body.mediaIds,

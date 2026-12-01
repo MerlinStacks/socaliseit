@@ -638,6 +638,7 @@ model Post {
   // ============================================================================
   platform                Platform? // Optional: NULL for legacy posts created before PostPlatform migration
   socialAccountId         String? // Which account to publish to (null for legacy posts)
+  disconnectedPlatformAccountId String? // Exact provider account ID retained when the profile is removed
   postType                PostType  @default(FEED) // Post type for this platform
   platformPostId          String? // ID returned after publishing
   callToAction            String? // CTA button type (learn_more, shop_now, etc.)

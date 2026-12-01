@@ -229,7 +229,7 @@ export async function reschedulePost(
             || previous.scheduledAt?.getTime() !== options.expectedScheduledAt.getTime())) {
             throw new PublishingConflictError('The post was moved or cancelled. Refresh the queue before trying again.');
         }
-        const autoPublish = options.autoPublish === 'preserve' ? previous.autoPublish : options.autoPublish ?? true;
+        const autoPublish = typeof options.autoPublish === 'boolean' ? options.autoPublish : previous.autoPublish;
         const result = await replacePostScheduleLocked(postId, organizationId, {
             scheduledAt: newDatetime, autoPublish, caption: previous.caption,
             platform: previous.platform || 'unknown', previous,

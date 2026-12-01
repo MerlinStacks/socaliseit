@@ -71,18 +71,11 @@ ENV NEXT_PHASE="phase-production-build"
 RUN rm -rf .next && npm run build && npm run verify:chunks
 
 # -----------------------------------------------------------------------------
-# Stage 5.5: Prisma CLI Dependencies (runs IN PARALLEL with webapp-builder)
-# Docker BuildKit builds independent stages concurrently - no wall-clock penalty.
-# prisma CLI has 30+ transitive deps that must be properly resolved by npm.
+# Stage 5.5: Versioned database migration runner
 # -----------------------------------------------------------------------------
-FROM node:20-slim AS prisma-cli-deps
-
-WORKDIR /tmp/prisma-cli
-# Read the exact CLI version without installing the application's unlocked tree.
-COPY app/package-lock.json ./app-package-lock.json
-RUN PRISMA_VERSION="$(node -p "require('./app-package-lock.json').packages['node_modules/prisma'].version")" \
-    && npm install --ignore-scripts --no-save "prisma@${PRISMA_VERSION}" \
-    && test ! -d node_modules/next
+# Run migrations once, before the web and worker containers start.
+FROM source AS migrate
+CMD ["npm", "run", "db:migrate"]
 
 # -----------------------------------------------------------------------------
 # Stage 6: Webapp Runner (Minimal - extends runtime-base, NO build tools)
@@ -101,13 +94,7 @@ COPY --from=webapp-builder /app/public ./public
 COPY --from=webapp-builder /app/.next/standalone ./
 COPY --from=webapp-builder /app/.next/static ./.next/static
 
-# Prisma runtime: CLI deps from parallel stage + build-generated client
-COPY --from=webapp-builder /app/prisma ./prisma
-COPY --from=webapp-builder /app/prisma.config.ts ./prisma.config.ts
 COPY --from=webapp-builder /app/src/generated/prisma ./src/generated/prisma
-# Never overlay CLI dependencies onto Next's standalone dependency tree:
-# doing so can replace Next with a version incompatible with the built output.
-COPY --from=prisma-cli-deps /tmp/prisma-cli/node_modules /opt/prisma-cli/node_modules
 # Overlay the build-generated @prisma/client (schema-specific, from prisma generate)
 COPY --from=webapp-builder /app/node_modules/@prisma/client ./node_modules/@prisma/client
 COPY --from=webapp-builder /app/node_modules/valibot ./node_modules/valibot

@@ -9,6 +9,7 @@ import { deleteDraft } from '@/lib/offline-queue';
 import { type AccountSettings } from '@/hooks/use-compose';
 import { broadcastSync } from '@/lib/cross-tab-sync';
 import { type PlatformSettingsInput } from '@/types/platform-settings';
+import type { PostIntent } from '@/lib/post-intent';
 
 /** Resolve overrides in their explicit order before platform transformation. */
 export function getEffectiveAccountMedia(media: MediaItem[], override?: string[]): MediaItem[] {
@@ -32,6 +33,7 @@ export function buildPostPayload(options: {
     effectiveAccountSettings: Record<string, AccountSettings>;
     scheduledAt?: string | null;
     autoPublish?: boolean;
+    intent?: PostIntent;
     /**
      * Map of accountId → resized MediaItem[]. When auto-resize is enabled,
      * each account gets its platform-specific resized media IDs.
@@ -47,6 +49,7 @@ export function buildPostPayload(options: {
         effectiveAccountSettings,
         scheduledAt,
         autoPublish,
+        intent,
         resizedMediaMap,
     } = options;
 
@@ -129,6 +132,7 @@ export function buildPostPayload(options: {
         firstComment: firstComment || undefined,
         platformSettings,
         autoPublish,
+        intent,
     };
 }
 
@@ -221,6 +225,7 @@ export async function handleSaveDraft(options: {
             firstComment,
             effectiveAccountSettings,
             scheduledAt: editPostId ? undefined : null,
+            intent: 'save_draft',
         });
 
         const response = await submitPost(payload, editPostId);
@@ -301,6 +306,7 @@ export async function handlePublishNow(options: {
             // of publishNow().
             scheduledAt: null,
             autoPublish: true,
+            intent: 'publish_now',
         });
 
         const response = await submitPost(payload, editPostId);

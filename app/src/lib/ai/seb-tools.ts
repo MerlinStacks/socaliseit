@@ -11,6 +11,7 @@
  */
 import { z } from 'zod';
 import { db } from '@/lib/db';
+import { mediaSearchFields, mediaSearchWhere } from '@/lib/media/search';
 import type { Prisma } from '@/generated/prisma/client';
 import { logger } from '@/lib/logger';
 import { PERMISSIONS, type PermissionCode } from '@/lib/auth/permissions';
@@ -55,10 +56,7 @@ const id = z.string().min(1).max(100);
 const invalid = (issues: z.ZodIssue[]) => `Invalid arguments: ${issues.map(issue => `${issue.path.join('.') || 'input'} ${issue.message}`).join('; ')}`;
 
 const searchMediaInput = z.object({
-    query: z.string().min(1).max(200).optional().describe('Words to match in filenames, alt text, and tags.'),
-    type: z.enum(['image', 'video', 'audio']).optional().describe('Restrict to one kind of file.'),
-    usage: z.enum(['used', 'unused']).optional().describe('Only assets already attached to posts, or only never-used ones.'),
-    folderId: id.optional().describe('Limit to one media folder. Omit to search the whole library.'),
+    ...mediaSearchFields,
     limit: z.number().int().min(1).max(MEDIA_LIMIT).default(6).describe('How many results to return, newest first.'),
 });
 
@@ -196,23 +194,10 @@ async function logSebActivity(ctx: SebToolContext, action: string, postId: strin
 async function readMedia(ctx: SebToolContext, raw: Record<string, unknown>): Promise<ToolOutcome> {
     const parsed = searchMediaInput.safeParse(raw);
     if (!parsed.success) return { error: invalid(parsed.error.issues) };
-    const { query, type, usage, folderId, limit } = parsed.data;
-
-    const where: Record<string, unknown> = { organizationId: ctx.organizationId };
-    if (folderId) where.folderId = folderId;
-    if (type) where.mimeType = { startsWith: `${type}/` };
-    if (query) {
-        const terms = query.split(/[\s,]+/).filter(term => term.length > 1).slice(0, 6);
-        where.OR = [
-            { filename: { contains: query, mode: 'insensitive' } },
-            { altText: { contains: query, mode: 'insensitive' } },
-            ...(terms.length ? [{ tags: { hasSome: terms } }, { aiTags: { hasSome: terms } }] : []),
-        ];
-    }
-    if (usage) where.posts = usage === 'used' ? { some: {} } : { none: {} };
+    const { query, limit } = parsed.data;
 
     const media = await db.media.findMany({
-        where,
+        where: mediaSearchWhere(ctx.organizationId, parsed.data),
         include: { folder: { select: { name: true } }, _count: { select: { posts: true } } },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: limit,

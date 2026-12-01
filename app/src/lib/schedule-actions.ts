@@ -111,6 +111,7 @@ export async function handleScheduleConfirm(options: {
                 firstComment,
                 effectiveAccountSettings,
                 scheduledAt,
+                intent: 'schedule',
                 resizedMediaMap,
                 // Why: autoPublish lives on per-platform settings; unified post is auto-publish
                 // only when every selected account has the toggle enabled.
@@ -138,7 +139,7 @@ export async function handleScheduleConfirm(options: {
             }
 
             const successMsg = editPostId ? 'Post updated' : 'Post scheduled';
-            toast('success', successMsg, 'Your post will be published at the scheduled time.');
+            toast('success', successMsg, 'Reminder-only posts will not publish automatically.');
             broadcastSync(editPostId ? 'post:updated' : 'post:created');
             await options.onMutate?.();
             onSuccess();
@@ -172,6 +173,7 @@ export async function handleScheduleConfirm(options: {
                         firstComment,
                         effectiveAccountSettings,
                         scheduledAt,
+                        intent: 'schedule',
                         resizedMediaMap,
                         autoPublish: effectiveAccountSettings[accountId]?.autoPublish !== false,
                     });

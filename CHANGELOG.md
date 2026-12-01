@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Competitors] Competitor intelligence page with side-by-side benchmarking
 
 **AI Agents**
+- [MCP] Create, move and clear dated calendar drafts with `plannedFor` without scheduling publication or a publish reminder.
+- [MCP] Drafting agent key preset, account writing briefs, searchable media, read-only draft validation, and full draft readback with revision-checked edits and Composer review links.
 - [Agents] CMO agent — Weekly marketing strategy brief generation
 - [Agents] Proactive crew dispatch on strategy completion
 - [Agents] Competitor intelligence reactive agents
@@ -38,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `META_WEBHOOK_VERIFY_TOKEN` environment variable for Meta webhook verification
 
 **Calendar & Compose**
+- [Compose] Create a public Pinterest board with the **+** beside Refresh and select it for the current pin without leaving the draft.
 - [Calendar] Click-to-create functionality for Day, Week, and Month views
 - [Calendar] AI-recommended time slots (9 AM, 12 PM, 7:30 PM) with visual indicators
 - [Calendar] Drag-and-drop rescheduling with visual feedback and transactional API

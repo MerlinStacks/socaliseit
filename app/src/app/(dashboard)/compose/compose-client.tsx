@@ -352,14 +352,14 @@ export function ComposeClient({ initialPostData }: ComposeClientProps) {
                         <div className="flex-1 min-w-[440px] max-w-[560px] border-r border-[var(--border)] overflow-y-auto">
                             <CustomizationPanel
                                 platforms={compose.uniquePlatforms}
-                                activePlatform={compose.activeAccount.platform}
+                                activeAccount={compose.activeAccount}
                                 onActivePlatformChange={(platform) => {
                                     const account = compose.selectedAccounts.find(a => a.platform === platform);
                                     if (account) {
                                         compose.handleActivePlatformChange(platform);
                                     }
                                 }}
-                                settings={compose.activePlatformSettings}
+                                settings={compose.effectiveAccountSettings[compose.activeAccount.id]}
                                 onSettingsChange={compose.handlePlatformSettingsChange}
                                 caption={compose.activeCaption}
                                 media={compose.media}
@@ -367,7 +367,6 @@ export function ComposeClient({ initialPostData }: ComposeClientProps) {
                                 onMediaChange={compose.setMedia}
                                 firstComment={compose.firstComment}
                                 onFirstCommentChange={compose.setFirstComment}
-                                selectedAccounts={compose.selectedAccounts}
                                 isCarouselMode={compose.isCarouselMode}
                                 isYouTubeShortMode={compose.isYouTubeShortMode}
                                 onPublishBlock={handleTiktokPublishBlock}

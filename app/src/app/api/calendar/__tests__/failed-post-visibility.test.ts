@@ -45,6 +45,19 @@ describe('published Pinterest links', () => {
 });
 
 describe('failed post calendar visibility', () => {
+    it('keeps a dated draft on its local planning day even with an identical published post', async () => {
+        const at = new Date('2026-10-02T23:30:00Z');
+        mocks.findMany.mockResolvedValueOnce([
+            { ...post, id: 'planned', status: 'DRAFT', autoPublish: false, scheduledAt: at, errors: [] },
+            { ...post, id: 'live', status: 'PUBLISHED', scheduledAt: null, publishedAt: at, isExternal: true, errors: [] },
+        ]);
+        const result = await (await GET(request('2026-10-03', '2026-10-03', 'Australia/Sydney'))).json();
+        expect(Object.keys(result.posts)).toEqual(['2026-10-03']);
+        expect(result.posts['2026-10-03']).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'planned', plannedFor: at.toISOString(), status: 'draft', autoPublish: false }),
+            expect.objectContaining({ id: 'live', plannedFor: null, status: 'published' }),
+        ]));
+    });
     const todayViews = ['UTC', 'Australia/Sydney', 'America/Los_Angeles'].flatMap(serverTimezone => [
         { serverTimezone, timezone: 'UTC', day: '2026-09-28', start: '2026-09-28T00:00:00.000Z', end: '2026-09-28T23:59:59.999Z' },
         { serverTimezone, timezone: 'Australia/Sydney', day: '2026-09-29', start: '2026-09-28T14:00:00.000Z', end: '2026-09-29T13:59:59.999Z' },

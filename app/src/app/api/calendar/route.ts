@@ -176,6 +176,8 @@ export async function GET(request: NextRequest) {
 
     function isLikelySamePlatformPost(a: (typeof posts)[number], b: (typeof posts)[number]) {
         if (a.id === b.id) return true;
+        // A draft is a distinct editorial entry, even if its caption and date match a synced live post.
+        if (a.status === 'DRAFT' || b.status === 'DRAFT') return false;
         if (a.platform !== b.platform) return false;
         if (!hasSamePlatformAccount(a, b)) return false;
 
@@ -228,6 +230,7 @@ export async function GET(request: NextRequest) {
     const postsByDate: Record<string, Array<{
         id: string;
         time: string;
+        plannedFor: string | null;
         caption: string;
         platform: string;
         status: string;
@@ -289,6 +292,7 @@ export async function GET(request: NextRequest) {
         postsByDate[dateStr].push({
             id: post.id,
             time: isoString,
+            plannedFor: post.status === 'DRAFT' ? post.scheduledAt?.toISOString() ?? null : null,
             caption: post.caption.slice(0, 60) + (post.caption.length > 60 ? '...' : ''),
             platform,
             status: post.status.toLowerCase(),

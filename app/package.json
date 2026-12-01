@@ -16,6 +16,7 @@
     "audit": "npm audit --audit-level=moderate",
     "worker": "npx tsx src/workers/index.ts",
     "db:migrate": "prisma migrate deploy",
+    "db:adopt-legacy": "sh scripts/adopt-legacy-schema.sh",
     "db:generate": "prisma generate",
     "postinstall": "prisma generate"
   },

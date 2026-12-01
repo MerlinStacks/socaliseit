@@ -155,6 +155,20 @@ describe('validatePost', () => {
 
             expect(resRule?.status).toBe('error');
         });
+
+        it('reports unavailable dimensions without treating them as a measured width or aspect ratio', () => {
+            const results = validatePost(createContext({ media: [createImage({ width: 0, height: 0 })] }));
+            expect(results.get('image-resolution-instagram')).toMatchObject({ status: 'warning', message: expect.stringContaining('unavailable') });
+            expect(results.get('image-aspect-instagram')?.status).toBe('pass');
+        });
+
+        it('still flags a 319px carousel image after an unmeasured image and a 320px image', () => {
+            const results = validatePost(createContext({ postTypes: { instagram: 'carousel' }, media: [
+                createImage({ width: 0, height: 0 }), createImage({ width: 320, height: 320 }), createImage({ width: 319, height: 200 }),
+            ] }));
+            expect(results.get('image-resolution-instagram')).toMatchObject({ status: 'error', message: 'Image too small (319px, min: 320px)' });
+            expect(results.get('carousel-aspect-ratio-consistency')?.status).toBe('warning');
+        });
     });
 
     describe('Video Validation', () => {

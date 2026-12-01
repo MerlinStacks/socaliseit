@@ -22,6 +22,8 @@ export interface PostAnalytics {
 export interface CalendarPost {
     id: string;
     time: string;
+    /** Calendar placement for a dated draft; never an active publishing schedule. */
+    plannedFor?: string | null;
     caption: string;
     platform: string;
     status: string;

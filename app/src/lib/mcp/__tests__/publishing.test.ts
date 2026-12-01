@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto';
 
 const mocks = vi.hoisted(() => ({
     key: vi.fn(), member: vi.fn(), reserve: vi.fn(), existing: vi.fn(), save: vi.fn(),
-    account: vi.fn(), media: vi.fn(), post: vi.fn(), activity: vi.fn(), create: vi.fn(), rate: vi.fn(),
+    account: vi.fn(), media: vi.fn(), post: vi.fn(), activity: vi.fn(), create: vi.fn(), rate: vi.fn(), workspace: vi.fn(),
     findPost: vi.fn(), listPosts: vi.fn(), writePost: vi.fn(), replaceSchedule: vi.fn(), deletePost: vi.fn(),
 }));
 vi.mock('@/lib/db', () => ({ db: {
     publishingApiKey: { findUnique: mocks.key }, organizationMember: { findUnique: mocks.member },
+    organization: { findUniqueOrThrow: mocks.workspace },
     publishingRequest: { createMany: mocks.reserve, findUniqueOrThrow: mocks.existing, update: mocks.save },
     socialAccount: { findFirst: mocks.account, findMany: vi.fn().mockResolvedValue([]) },
     media: { count: mocks.media, findMany: vi.fn().mockResolvedValue([]) },
@@ -35,7 +36,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 const principal: PublishingPrincipal = { keyId: 'key1', organizationId: 'org1', userId: 'user1',
     userName: 'Publisher', canPublish: true, canRead: true, canReadMedia: true, canUpload: false, canReadAnalytics: false,
-    canCreateDraft: false, canEditPost: false, canSchedulePost: false };
+    canCreateDraft: false, canEditPost: false, canSchedulePost: false, canReadDraftingContext: false };
 const input = () => ({ requestId: randomUUID(), accountId: 'account1', caption: 'Hello', mediaIds: [] });
 const text = (result: ReturnType<typeof toolResult>) => JSON.parse(result.content[0].text);
 
@@ -113,7 +114,7 @@ describe('publishing credentials', () => {
 });
 
 describe('immediate-only publishing', () => {
-    it.each([{ scheduledAt: '2099-01-01' }, { autoPublish: false }, { settings: { autoPublish: false } },
+    it.each([{ scheduledAt: '2099-01-01' }, { plannedFor: '2099-01-01' }, { autoPublish: false }, { settings: { autoPublish: false } },
         { settings: { mediaIds: ['foreign'] } }, { organizationId: 'foreign' }])('rejects unsupported overrides %j', extra => {
         expect(publishInput.safeParse({ ...input(), ...extra }).success).toBe(false);
     });
@@ -211,7 +212,9 @@ describe('MCP Streamable HTTP', () => {
             expect(names.some(name => name.includes('delete'))).toBe(false);
             const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
             const draftInput = input();
-            expect((await call('create_draft', draftInput)).isError).toBe(false);
+            const created = await call('create_draft', draftInput);
+            expect(created.isError).toBe(false);
+            expect(JSON.parse((created.content as { text: string }[])[0].text)).toMatchObject({ status: 'draft', postId: 'post1', reviewUrl: '/compose?edit=post1' });
             expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ autoPublish: false, scheduledAt: null }));
             const stored = mocks.save.mock.lastCall![0].data.result;
             mocks.reserve.mockResolvedValueOnce({ count: 0 });
@@ -250,6 +253,100 @@ describe('MCP Streamable HTTP', () => {
             expect(mocks.writePost).toHaveBeenCalledTimes(3);
             expect((await call('delete_post', { postId: 'post1' })).isError).toBe(true);
             expect(mocks.deletePost).not.toHaveBeenCalled();
+        } finally { await client.close(); }
+    });
+    it('protects read/modify/write edits, including a concurrent update between the read and the transaction', async () => {
+        mocks.key.mockResolvedValue({ id: 'draft-key', organizationId: 'org1', userId: 'user1',
+            scopes: ['read', 'manage_posts'], expiresAt: new Date(Date.now() + 60_000) });
+        const revision = '2026-01-01T12:00:00.123Z';
+        const caption = `${'Keep this sentence. '.repeat(12)}Old CTA`;
+        const draft = { id: 'post1', organizationId: 'org1', status: 'DRAFT', caption, firstComment: 'Keep this too.',
+            platformPostId: null, socialAccountId: 'account1', platform: 'BLUESKY', postType: 'FEED', autoPublish: false, scheduledAt: null,
+            updatedAt: new Date(revision), altText: 'A blue flower', accessToken: 'OMIT', media: [] };
+        mocks.post.mockResolvedValue({ ...draft, media: [{ mediaId: 'second' }, { mediaId: 'first' }] });
+        mocks.findPost.mockResolvedValue(draft);
+        const client = new Client({ name: 'drafter', version: '1' });
+        const transport = new StreamableHTTPClientTransport(new URL('http://localhost/api/mcp'), {
+            requestInit: { headers: { Authorization: `Bearer ${generatePublishingKey().key}` } }, fetch: async (url, init) => POST(new Request(url, init)),
+        });
+        try {
+            await client.connect(transport);
+            const call = async (name: string, args: Record<string, unknown>) => {
+                const result = await client.callTool({ name, arguments: args });
+                return { failed: result.isError, ...JSON.parse((result.content as { text: string }[])[0].text) };
+            };
+            const snapshot = await call('get_draft', { postId: 'post1' });
+            expect(snapshot).toMatchObject({ failed: false, caption, firstComment: draft.firstComment, revision, mediaIds: ['second', 'first'],
+                settings: { postType: 'FEED', altText: 'A blue flower' }, reviewUrl: '/compose?edit=post1' });
+            expect(JSON.stringify(snapshot)).not.toContain('OMIT');
+            expect(mocks.post).toHaveBeenCalledWith(expect.objectContaining({
+                where: { id: 'post1', organizationId: 'org1', status: 'DRAFT', platformPostId: null },
+                select: expect.objectContaining({ media: expect.objectContaining({ where: { media: { organizationId: 'org1' } }, orderBy: [{ order: 'asc' }, { id: 'asc' }] }) }),
+            }));
+            const edit = () => ({ requestId: randomUUID(), postId: 'post1', expectedRevision: snapshot.revision, firstComment: 'New comment' });
+            // A colleague saved in Composer after the agent's read.
+            mocks.findPost.mockResolvedValueOnce({ ...draft, updatedAt: new Date('2026-01-02') });
+            expect(await call('edit_post', edit())).toMatchObject({ failed: true, code: 'revision_conflict' });
+            expect(mocks.writePost).not.toHaveBeenCalled();
+            // A writer that doesn't take the Composer lock wins after the in-lock read.
+            mocks.writePost.mockRejectedValueOnce(Object.assign(new Error('no matching row'), { code: 'P2025' }));
+            expect(await call('edit_post', edit())).toMatchObject({ failed: true, code: 'revision_conflict' });
+            expect(mocks.activity).not.toHaveBeenCalled();
+            const updated = await call('edit_post', edit());
+            expect(updated).toMatchObject({ failed: false, status: 'draft', caption, reviewUrl: '/compose?edit=post1' });
+            expect(Date.parse(updated.revision)).toBeGreaterThan(Date.parse(revision));
+            expect(mocks.writePost).toHaveBeenLastCalledWith(expect.objectContaining({ where: { id: 'post1', organizationId: 'org1', updatedAt: new Date(revision) } }));
+            expect(mocks.replaceSchedule).not.toHaveBeenCalled();
+            mocks.post.mockResolvedValueOnce(null);
+            expect(await call('get_draft', { postId: 'foreign' })).toMatchObject({ failed: true, status: 404 });
+        } finally { await client.close(); }
+    });
+    it('lets a drafting key create, read, redate, and undate a calendar draft without scheduling it', async () => {
+        mocks.key.mockResolvedValue({ id: 'key1', organizationId: 'org1', userId: 'user1', scopes: ['read', 'manage_posts'], expiresAt: new Date('2099-01-01') });
+        mocks.workspace.mockResolvedValue({ timezone: 'Australia/Sydney' });
+        const draft = { id: 'post1', organizationId: 'org1', status: 'DRAFT', caption: 'For review', media: [],
+            scheduledAt: new Date('2026-12-11T01:00:00Z'), updatedAt: new Date('2026-01-01T00:00:00Z'), platformPostId: null,
+            socialAccountId: 'account1', platform: 'BLUESKY', postType: 'FEED', autoPublish: false, errors: [] };
+        mocks.post.mockResolvedValue(draft); mocks.listPosts.mockResolvedValue([draft]); mocks.findPost.mockResolvedValue(draft);
+        const client = new Client({ name: 'calendar-drafter', version: '1' });
+        const transport = new StreamableHTTPClientTransport(new URL('http://localhost/api/mcp'), {
+            requestInit: { headers: { Authorization: `Bearer ${generatePublishingKey().key}` } }, fetch: (url, init) => POST(new Request(url, init)),
+        });
+        try {
+            await client.connect(transport);
+            const call = async (name: string, args: Record<string, unknown>) => {
+                const result = await client.callTool({ name, arguments: args });
+                expect(result.isError).toBe(false);
+                return JSON.parse((result.content as { text: string }[])[0].text);
+            };
+            const tools = (await client.listTools()).tools;
+            expect(tools.find(t => t.name === 'create_draft')?.inputSchema.properties).toHaveProperty('plannedFor');
+            expect(tools.some(t => t.name === 'schedule_post')).toBe(false);
+            const args = { ...input(), plannedFor: '2026-12-11' };
+            const timing = { plannedFor: draft.scheduledAt.toISOString(), scheduledAt: null };
+            expect(await call('validate_draft', { accountId: args.accountId, caption: args.caption, plannedFor: args.plannedFor })).toMatchObject({ canSaveDraft: true, plannedFor: timing.plannedFor });
+            expect(await call('create_draft', args)).toMatchObject({ ...timing, status: 'draft' });
+            expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ intent: 'save_draft', draftPlannedAt: draft.scheduledAt, autoPublish: false, scheduledAt: null }));
+            // A retry replays the original date even if the workspace's timezone later changes.
+            const stored = mocks.save.mock.lastCall![0].data.result;
+            mocks.workspace.mockResolvedValue({ timezone: 'UTC' });
+            mocks.reserve.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 0 });
+            mocks.existing.mockResolvedValue({ payloadHash: mocks.reserve.mock.lastCall![0].data[0].payloadHash, result: stored });
+            expect(await call('create_draft', args)).toMatchObject(timing);
+            expect((await client.callTool({ name: 'create_draft', arguments: { ...args, plannedFor: '2026-12-12' } })).isError).toBe(true);
+            expect(mocks.create).toHaveBeenCalledTimes(1);
+            const snapshot = await call('get_draft', { postId: 'post1' });
+            expect(snapshot).toMatchObject(timing);
+            expect((await call('list_unpublished_posts', {})).posts[0]).toMatchObject(timing);
+            expect(await call('get_publishing_status', { postId: 'post1' })).toMatchObject({ ...timing, publishing: { label: 'Draft' } });
+            const editArgs = () => ({ postId: 'post1', requestId: randomUUID(), expectedRevision: snapshot.revision });
+            expect(await call('edit_post', { ...editArgs(), caption: 'New copy' })).toMatchObject(timing);
+            expect(await call('edit_post', { ...editArgs(), plannedFor: '2026-12-13T09:30:00+11:00' })).toMatchObject({ status: 'draft', scheduledAt: null, plannedFor: '2026-12-12T22:30:00.000Z' });
+            expect(await call('edit_post', { ...editArgs(), plannedFor: null })).toMatchObject({ status: 'draft', scheduledAt: null, plannedFor: null });
+            mocks.findPost.mockResolvedValueOnce({ ...draft, status: 'SCHEDULED', scheduledAt: new Date('2099-01-01'), autoPublish: false });
+            expect((await client.callTool({ name: 'edit_post', arguments: { ...editArgs(), plannedFor: null } })).isError).toBe(true);
+            expect(mocks.writePost).toHaveBeenCalledTimes(3);
+            expect(mocks.replaceSchedule).not.toHaveBeenCalled();
         } finally { await client.close(); }
     });
     it('limits a media-only read key to media tools over the real SDK', async () => {

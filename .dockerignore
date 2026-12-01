@@ -36,6 +36,7 @@ docs/
 .agent/
 *.md
 !app/README.md
+!app/public/skills/**/SKILL.md
 LICENSE
 full_logs.txt
 webapp_logs.txt
