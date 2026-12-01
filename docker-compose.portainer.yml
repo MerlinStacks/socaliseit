@@ -9,6 +9,8 @@
 #   3. Set compose file: docker-compose.portainer.yml
 #   4. Add environment variables from stack.env
 #   5. Disable Re-pull image; app images are built from the repository locally
+#   First installation only: set SOCIALISEIT_REQUIRE_EXISTING_VOLUMES=false
+#   to create the data volumes. Remove that override after first deploy.
 #
 # REQUIREMENTS:
 #   - Docker Standalone with Compose support for pull_policy: build (not Swarm)
@@ -38,6 +40,8 @@ services:
     restart: "no"
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@socialiseit-postgres:5432/${POSTGRES_DB:-socialiseit}
+    volumes:
+      - migration_backups:/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -217,7 +221,7 @@ services:
   # MinIO S3-Compatible Object Storage
   # ---------------------------------------------------------------------------
   minio:
-    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    image: ${MINIO_IMAGE_REPOSITORY:-docker.io/hkube/minio}:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
     container_name: socialiseit-minio
     restart: unless-stopped
     networks:
@@ -249,14 +253,25 @@ networks:
 # =============================================================================
 # Volumes (Persistent Data)
 # =============================================================================
+x-data-volume: &data-volume
+  # Refuse to silently replace a missing production volume with an empty one.
+  external: ${SOCIALISEIT_REQUIRE_EXISTING_VOLUMES:-true}
+
 volumes:
+  migration_backups:
+    name: socialiseit-migration-backups
   secrets_data:
+    <<: *data-volume
     name: socialiseit-secrets
   postgres_data:
+    <<: *data-volume
     name: socialiseit-postgres-data
   redis_data:
+    <<: *data-volume
     name: socialiseit-redis-data
   minio_data:
+    <<: *data-volume
     name: socialiseit-minio-data
   uploads_data:
+    <<: *data-volume
     name: socialiseit-uploads-data

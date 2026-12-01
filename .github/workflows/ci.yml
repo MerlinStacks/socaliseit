@@ -112,6 +112,11 @@ jobs:
       - run: npm run db:migrate
       - run: npm run db:migrate
       - run: npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+      - name: Check Docker redeploy and restore a pre-upgrade backup
+        working-directory: .
+        run: |
+          docker build --target migrate -t socials-migrate-test .
+          docker run --rm --network host -e MIGRATION_TEST_ADMIN_URL="$DATABASE_URL" socials-migrate-test node --test scripts/test-docker-migrations.mjs
       - run: npx vitest run src/lib/services/__tests__/publishing-account-lifecycle.integration.test.ts
         env:
           ACCOUNT_LIFECYCLE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres

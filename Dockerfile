@@ -73,9 +73,16 @@ RUN rm -rf .next && npm run build && npm run verify:chunks
 # -----------------------------------------------------------------------------
 # Stage 5.5: Versioned database migration runner
 # -----------------------------------------------------------------------------
-# Run migrations once, before the web and worker containers start.
-FROM source AS migrate
-CMD ["npm", "run", "db:migrate"]
+# Match the bundled PostgreSQL major for pg_dump/pg_restore. Keep these tools
+# out of the web and worker images.
+FROM postgres:16-bookworm AS migrate
+WORKDIR /app
+COPY --from=source /usr/local/bin/node /usr/local/bin/node
+COPY --from=source /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+COPY --from=source /app /app
+ENTRYPOINT []
+CMD ["node", "scripts/deploy-database.mjs"]
 
 # -----------------------------------------------------------------------------
 # Stage 6: Webapp Runner (Minimal - extends runtime-base, NO build tools)

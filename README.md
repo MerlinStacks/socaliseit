@@ -121,9 +121,10 @@ uses CPU, RAM and disk on the Docker host; later builds reuse cached layers.
 Deploy the webapp and worker together. The webapp stores verified incoming
 webhooks in PostgreSQL before acknowledging them, and the worker processes and
 retries them. Docker runs versioned migrations before either service starts.
-**Existing installations using the old Docker schema sync must adopt the new
-migration baseline first.** See [database migrations](docs/database-migrations.md)
-for backup and upgrade steps. Outside Docker, run `npm run db:migrate` before
+Docker checks for the supported pre-migration schema and handles that upgrade
+as part of **Pull and redeploy**. Before upgrading an existing database it saves
+a PostgreSQL dump in `socialiseit-migration-backups`. See [database migrations](docs/database-migrations.md)
+for the safety checks and how to read the result. Outside Docker, run `npm run db:migrate` before
 starting the webapp and worker.
 The worker logs exhausted deliveries by ID and retains their payloads for
 seven days for diagnosis. Successful payloads are cleared after processing.
@@ -171,6 +172,21 @@ options as before. A stack created through Portainer's web editor or YAML upload
 needs access to the full repository build context; replacing its YAML alone is
 not enough. Installations still using old GHCR-only Compose definitions must
 adopt the updated definitions to receive future releases.
+
+#### Portainer reports `unauthorized` while pulling MinIO
+
+The old `quay.io/minio/minio` image no longer allows public pulls. The current
+Compose files use the public `docker.io/hkube/minio` mirror, pinned to the same
+upstream image digest. In Portainer, open the existing stack and choose **Pull
+and redeploy** with **Re-pull image** off. Keep the existing MinIO volume and
+credentials; no storage migration is needed.
+
+To check just the image pull from the Docker host, run the following from the
+updated checkout, using the same Compose path and env file as the stack:
+
+```bash
+docker compose --env-file stack.env -f docker-compose.portainer.yml pull minio
+```
 
 ## Tech stack
 

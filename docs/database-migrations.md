@@ -1,14 +1,29 @@
 # Database migrations
 
-Fresh installs use the checked-in Prisma migrations. The Docker `migrate` service runs `prisma migrate deploy` once; web and worker wait for it to succeed. Outside Docker, run `npm ci` and `npm run db:migrate` in `app/` with `DATABASE_URL` set before starting either process.
+## Portainer: pull and redeploy
 
-## One-time upgrade for an existing database
+Use **Pull and redeploy** on the existing Git stack with **Re-pull image** off. Keep the same Docker environment, Compose file, stack name and environment variables (especially database credentials and encryption keys).
 
-The former Docker entrypoint synchronized the schema without recording migrations. The old SQL chain is preserved under `app/prisma/migrations` for history. The new chain (`app/prisma/migrations-v2`) starts with the schema from before this change and runs the backfills separately. Do not delete or rewrite old migration records.
+If the stack's container list is empty after a failed deploy, check **Volumes** in that environment. The production Compose files use `socialiseit-postgres-data`, `socialiseit-minio-data`, `socialiseit-uploads-data`, `socialiseit-secrets` and `socialiseit-redis-data`. `docker-compose.portainer.yml` requires them to exist, so redeploy stops if one is missing. Locate the original volume or its backup; do not remove or prune volumes marked *unused*.
 
-1. Back up PostgreSQL, uploads, and the existing encryption key. Rehearse on a restored copy. Use a maintenance window: stop the **old worker and webapp** before migrating. An already dispatched publish cannot be recalled.
-2. For a database already at the preceding schema, run `npm run db:adopt-legacy` from `app/` with the target `DATABASE_URL`. In Compose, build the new `migrate` service and run `docker compose --env-file stack.env run --rm migrate npm run db:adopt-legacy`, using the same Compose file, environment and project name as the existing deployment. For Portainer, use the same migration image/command against the existing PostgreSQL service before deploying the new stack, or use the CLI adoption from a host that can access that database.
-3. Adoption compares the database to the expected schema and refuses drift. If it refuses, inspect the schema and migration history on a restored copy. Older databases, including ones still using organization-level credential tables, require a tailored forward migration. If adoption registered the baseline but a later step failed, inspect the failed Prisma migration before retrying. Do not use `db push --accept-data-loss` or mark an unverified schema as applied.
-4. Before restarting the worker, review the already-scheduled posts and confirm their intended profiles. The migration pauses orphaned schedules, but cannot identify posts that were already reassigned incorrectly by an earlier release. Reconnecting an account does not resume paused schedules.
+For a **new** Portainer installation only, set `SOCIALISEIT_REQUIRE_EXISTING_VOLUMES=false` for the first deploy and remove the override afterwards. The quickstart `docker-compose.yml` still creates volumes by default; existing stacks using that file can set this variable to `true` for the same protection without switching files.
 
-After adoption, rerun `migrate deploy` normally for future releases. The versioned upgrade also runs inbox, analytics, Seb model and unambiguous resized-media backfills.
+The one-shot `migrate` job runs before web and worker start:
+
+- **Fresh database:** applies the checked-in migrations in `app/prisma/migrations-v2`.
+- **Old Docker schema sync:** verifies the existing schema matches the supported pre-upgrade schema, saves a backup, checks the schema again, registers the baseline and runs the versioned backfills. No separate adoption container is needed. An unfamiliar schema, unrecognized pre-baseline history or an unresolved failed migration requires inspection; the job does not reset or force-sync the database.
+- **Versioned database:** saves a backup before applying pending migrations to a populated database. Redeploying the same revision with no pending migrations does not create another dump or rerun backfills.
+
+The job writes a PostgreSQL custom-format dump to the separate named volume `socialiseit-migration-backups` and reads it back with `pg_restore` before changing an existing database. If either operation fails (including running out of disk space), deployment stops. Dumps stay on the Docker host; keep an independent backup of PostgreSQL, media and encryption keys. To test a dump, restore it with PostgreSQL 16 `pg_restore --exit-on-error` into a **separate, empty database**.
+
+During the first upgrade, review already-scheduled posts and confirm their intended profiles. The backfill pauses orphaned schedules but cannot identify posts previously reassigned to the wrong profile. Reconnecting an account does not resume paused schedules.
+
+## If the stack reports `migrate` exited 1
+
+Read **Containers → migrate → Logs** if the container exists. The updated job also writes `last-deploy.log` in `socialiseit-migration-backups`, which outlives the container. If Portainer cannot browse volumes directly, a temporary `alpine:3.19` container with **only that volume** mounted **read-only** at `/backups` and command `cat /backups/last-deploy.log` can display it in its logs. This does not need the database or its credentials. Share the first error and migration name, with any sensitive details redacted.
+
+If the schema check refuses adoption or Prisma reports a failed migration, inspect the history on a restored copy before retrying. Older schemas (including organization-level credential tables) may need a tailored forward migration. Do not delete migration records, run `db push --accept-data-loss` or mark an unverified migration as applied.
+
+## Outside Docker
+
+With `DATABASE_URL` set in `app/`, run `npm ci` and `npm run db:migrate` before starting web and worker. For a confirmed legacy installation only, back up PostgreSQL, media and keys, rehearse on a restored copy, and stop the old webapp and worker before running `npm run db:adopt-legacy`. The standalone npm commands do not take Docker's automatic backup. The old SQL chain in `app/prisma/migrations` is kept for history.

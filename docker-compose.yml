@@ -31,6 +31,8 @@ services:
     restart: "no"
     environment:
       - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-socialiseit}@socialiseit-postgres:5432/${POSTGRES_DB:-socialiseit}
+    volumes:
+      - migration_backups:/backups
     depends_on:
       postgres:
         condition: service_healthy
@@ -176,7 +178,7 @@ services:
   # MinIO S3-Compatible Object Storage
   # ---------------------------------------------------------------------------
   minio:
-    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    image: ${MINIO_IMAGE_REPOSITORY:-docker.io/hkube/minio}:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
     container_name: socialiseit-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -204,14 +206,25 @@ networks:
 # =============================================================================
 # Volumes (Persistent Data)
 # =============================================================================
+x-data-volume: &data-volume
+  # The quickstart creates volumes; existing installations can require them.
+  external: ${SOCIALISEIT_REQUIRE_EXISTING_VOLUMES:-false}
+
 volumes:
+  migration_backups:
+    name: socialiseit-migration-backups
   secrets_data:
+    <<: *data-volume
     name: socialiseit-secrets
   postgres_data:
+    <<: *data-volume
     name: socialiseit-postgres-data
   redis_data:
+    <<: *data-volume
     name: socialiseit-redis-data
   minio_data:
+    <<: *data-volume
     name: socialiseit-minio-data
   uploads_data:
+    <<: *data-volume
     name: socialiseit-uploads-data
