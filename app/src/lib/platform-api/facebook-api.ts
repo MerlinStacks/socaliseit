@@ -106,15 +106,18 @@ export async function getFacebookPageAnalytics(
         const coreUrl = `${GRAPH_API_URL}/${pageId}/insights?metric=${coreMetrics}&period=day`;
 
         const [coreResponse, pageResponse, websiteClicksResponse] = await Promise.all([
-            metaFetch(accessToken, coreUrl),
-            metaFetch(accessToken, `${GRAPH_API_URL}/${pageId}?fields=fan_count,followers_count`),
+            readFacebookMetrics(accessToken, coreUrl),
+            readFacebookMetrics(accessToken, `${GRAPH_API_URL}/${pageId}?fields=fan_count,followers_count`),
             metaFetch(accessToken, `${GRAPH_API_URL}/${pageId}/insights?metric=page_website_clicks_logged_in_unique&period=day`),
         ]);
 
-        const coreData = await coreResponse.json();
-
-        if (coreData.error) {
-            return { success: false, error: coreData.error.message };
+        const coreData = coreResponse.body;
+        const pageData = pageResponse.body;
+        if (!coreResponse.ok || coreData.error || !Array.isArray(coreData.data) || !coreData.data.length) {
+            return { success: false, error: coreData.error?.message || 'Facebook page insights unavailable' };
+        }
+        if (!pageResponse.ok || pageData.error || !Number.isFinite(pageData.followers_count ?? pageData.fan_count)) {
+            return { success: false, error: pageData.error?.message || 'Facebook follower count unavailable' };
         }
 
         const getMetric = (name: string, source: Record<string, unknown> = coreData) => {
@@ -122,8 +125,6 @@ export async function getFacebookPageAnalytics(
             const values = item?.values as Array<Record<string, unknown>> | undefined;
             return (values?.[0]?.value as number | undefined) || 0;
         };
-
-        const pageData = await pageResponse.json();
 
         // Website clicks: non-fatal — if this metric fails, core analytics still work
         let websiteClicks = 0;
@@ -144,7 +145,7 @@ export async function getFacebookPageAnalytics(
         return {
             success: true,
             data: {
-                followers: pageData.followers_count || pageData.fan_count || 0,
+                followers: pageData.followers_count ?? pageData.fan_count,
                 followersChange: 0,
                 following: 0,
                 // Page/profile visits are not content impressions.
@@ -165,13 +166,28 @@ export async function getFacebookPageAnalytics(
     }
 }
 
+// HTTP 429/5xx already have transport retries. Graph can also return a
+// temporary failure inside a 400 response; retry that read just once.
+async function readFacebookMetrics(token: string, url: string) {
+    let response = await metaFetch(token, url);
+    let body = await response.json();
+    const error = body?.error;
+    if (response.status === 400 && (error?.is_transient === true || error?.code === 2
+        || error?.message === 'An unexpected error has occurred. Please retry your request later.')) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        response = await metaFetch(token, url);
+        body = await response.json();
+    }
+    return { ok: response.ok, status: response.status, body };
+}
+
 /**
  * Fetch Analytics for a Specific Facebook Post
  *
  * Why: Facebook Graph API node types (Post, Photo, Stories) each support
  * different field sets. Stories don't support `comments`, `likes`, `shares`,
  * or post-level insights. We fetch each independently with graceful fallbacks
- * so unsupported node types still return zeros instead of a hard failure.
+ * so partial results remain usable, but a complete outage isn't saved as zero.
  *
  * Why (Nov 2025 deprecation): `post_impressions`, `post_impressions_unique`,
  * and `post_clicks` were deprecated Nov 15, 2025. Replaced with
@@ -188,11 +204,8 @@ export async function getFacebookPostAnalytics(
             // Reactions + comments
             (async () => {
                 const postUrl = `${GRAPH_API_URL}/${postId}?fields=comments.summary(true),reactions.summary(true)`;
-                const postData = await metaJson(accessToken, postUrl);
-                if (postData.error) {
-                    logger.debug({ postId, error: postData.error?.message }, 'Facebook reactions/comments fetch returned error');
-                    return { likes: 0, comments: 0 };
-                }
+                const { ok, body: postData } = await readFacebookMetrics(accessToken, postUrl);
+                if (!ok || postData.error) throw new Error(postData.error?.message || 'Facebook reactions unavailable');
                 return {
                     likes: postData.reactions?.summary?.total_count || 0,
                     comments: postData.comments?.summary?.total_count || 0,
@@ -201,13 +214,15 @@ export async function getFacebookPostAnalytics(
             // Shares
             (async () => {
                 const sharesUrl = `${GRAPH_API_URL}/${postId}?fields=shares`;
-                const sharesData = await metaJson(accessToken, sharesUrl);
+                const { ok, body: sharesData } = await readFacebookMetrics(accessToken, sharesUrl);
+                if (!ok || sharesData.error) throw new Error(sharesData.error?.message || 'Facebook shares unavailable');
                 return sharesData.shares?.count || 0;
             })(),
             // Insights (post_media_view, post_total_media_view_unique, post_clicks_by_type)
             (async () => {
                 const insightsUrl = `${GRAPH_API_URL}/${postId}/insights?metric=post_media_view,post_total_media_view_unique,post_clicks_by_type`;
-                const insightsData = await metaJson(accessToken, insightsUrl);
+                const { ok, body: insightsData } = await readFacebookMetrics(accessToken, insightsUrl);
+                if (!ok || insightsData.error) throw new Error(insightsData.error?.message || 'Facebook insights unavailable');
                 const getMetric = (name: string) => {
                     const item = (insightsData.data as Array<Record<string, unknown>> | undefined)?.find((i: Record<string, unknown>) => i.name === name);
                     const values = item?.values as Array<Record<string, unknown>> | undefined;
@@ -230,6 +245,9 @@ export async function getFacebookPostAnalytics(
             })(),
         ]);
 
+        if (reactionsResult.status === 'rejected' && sharesResult.status === 'rejected' && insightsResult.status === 'rejected') {
+            throw reactionsResult.reason;
+        }
         const { likes: likesCount, comments: commentsCount } = reactionsResult.status === 'fulfilled'
             ? reactionsResult.value : { likes: 0, comments: 0 };
         const sharesCount = sharesResult.status === 'fulfilled' ? sharesResult.value : 0;
@@ -270,8 +288,8 @@ export async function getFacebookStoryAnalytics(
     try {
         // Why: Unique viewers is the only available Page Story insight.
         const insightsUrl = `${GRAPH_API_URL}/${storyId}/insights?metric=story_total_media_view_unique`;
-        const response = await metaFetch(accessToken, insightsUrl);
-        const insightsData = await response.json();
+        const response = await readFacebookMetrics(accessToken, insightsUrl);
+        const insightsData = response.body;
         if (!response.ok || insightsData.error) {
             return {
                 success: false,

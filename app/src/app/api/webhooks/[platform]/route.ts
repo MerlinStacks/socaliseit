@@ -38,7 +38,10 @@ export async function POST(
             logger.error({ platform, code: isRecord(error) ? error.code : undefined }, 'Webhook verification unavailable');
             return NextResponse.json({ error: 'Webhook verification unavailable' }, { status: 503 });
         }
-        logger.warn({ platform, error: error.message }, 'Webhook signature verification failed');
+        const metaMismatch = (platform === 'facebook' || platform === 'instagram') && error.message === 'Signature mismatch';
+        logger.warn({ platform, error: error.message, bodyLength: rawBody.length }, metaMismatch
+            ? 'Webhook signature mismatch — check the subscribing Meta app, its App Secret in Setup Wizard and raw body forwarding'
+            : 'Webhook signature verification failed');
         return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
     }
 
@@ -164,12 +167,6 @@ async function verifyWebhookSignature(platform: string, rawBody: Buffer, headers
                 .digest('hex');
 
             if (!crypto.timingSafeEqual(Buffer.from(signature.slice(7), 'hex'), Buffer.from(digest.slice(7), 'hex'))) {
-                // Why: Log enough to diagnose whether the wrong app secret is stored
-                // without leaking the full values.
-                logger.warn({
-                    platform,
-                    bodyLength: rawBody.length,
-                }, 'Webhook signature mismatch — verify the Meta App Secret in Setup Wizard matches the one in Meta Developer Console');
                 throw new InvalidWebhookSignature('Signature mismatch');
             }
             break;

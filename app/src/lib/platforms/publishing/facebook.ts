@@ -322,7 +322,7 @@ async function publishToFacebookStory(
             logger.info({ platform: 'facebook', postType: 'story', photoId }, 'Photo uploaded, creating story');
 
             // Step 2: Create the story using the uploaded photo_id
-            const storyResponse = await fetch(storyEndpoint, {
+            const createStory = () => fetch(storyEndpoint, {
                 method: 'POST',
                 headers: authHeaders,
                 body: JSON.stringify({
@@ -330,17 +330,25 @@ async function publishToFacebookStory(
                 }),
             });
 
-            if (!storyResponse.ok) {
-                const errData = await storyResponse.json().catch(() => ({}));
-                logger.error({ platform: 'facebook', postType: 'story', status: storyResponse.status, error: errData, photoId }, 'Facebook Photo Story publish failed (HTTP)');
-                return { success: false, error: errData.error ? formatFbError(errData.error) : `Story publish failed with HTTP ${storyResponse.status}` };
+            let storyResponse = await createStory();
+            let storyData = await storyResponse.json();
+            // Meta explicitly rejected creation. Retry only that step, never an
+            // ambiguous transport failure or a request that returned a post ID.
+            if (storyResponse.status === 400 && !storyData.post_id && !storyData.id
+                && storyData.error?.code === 2 && storyData.error.error_subcode === 1363141) {
+                logger.warn({ photoId }, 'Facebook rejected photo story creation; retrying once with the uploaded photo');
+                await new Promise(resolve => setTimeout(resolve, 3000));
+                storyResponse = await createStory();
+                storyData = await storyResponse.json();
             }
 
-            const storyData = await storyResponse.json();
-
-            if (storyData.error) {
-                logger.error({ platform: 'facebook', postType: 'story', error: storyData.error, subcode: storyData.error.error_subcode, photoId }, 'Facebook Photo Story publish failed');
-                return { success: false, error: formatFbError(storyData.error), errorCode: storyData.error.code?.toString() };
+            if (!storyResponse.ok || storyData.error || !(storyData.post_id || storyData.id)) {
+                logger.error({ platform: 'facebook', postType: 'story', status: storyResponse.status, error: storyData.error, photoId }, 'Facebook Photo Story publish failed');
+                return {
+                    success: false,
+                    error: storyData.error ? formatFbError(storyData.error) : `Story publish unconfirmed (HTTP ${storyResponse.status})`,
+                    errorCode: storyData.error?.code?.toString(),
+                };
             }
 
             logger.info({ platform: 'facebook', postType: 'story', postId: storyData.post_id, photoId }, 'Facebook Photo Story published');

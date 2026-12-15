@@ -5,6 +5,9 @@
  * Why: Users shouldn't see cryptic error codes - they need actionable advice
  */
 
+// Graph wraps service failures as OAuthException too. Code 2 is a service error.
+export const META_SERVICE_ERROR = /\[OAuthException\]\s+code=2\b/i;
+
 export interface UserFriendlyError {
     /** Short, plain-English explanation of what went wrong */
     message: string;
@@ -21,6 +24,14 @@ const ERROR_PATTERNS: Array<{
     pattern: RegExp | string[];
     result: UserFriendlyError;
 }> = [
+        {
+            pattern: META_SERVICE_ERROR,
+            result: {
+                message: 'Meta is temporarily unavailable',
+                suggestion: 'Check whether the post is live before trying again later',
+                category: 'platform',
+            },
+        },
         // ============= AUTHENTICATION ERRORS =============
         {
             pattern: [

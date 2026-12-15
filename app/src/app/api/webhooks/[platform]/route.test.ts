@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import { NextRequest } from 'next/server';
 import { POST } from './route';
+import { logger } from '@/lib/logger';
 import { getCredentialsForPlatform } from '@/lib/platforms/credentials';
 const { store } = vi.hoisted(() => ({ store: vi.fn<(args: {
     data: Array<{ id: string; type: string; payload: Record<string, unknown> }>;
@@ -88,8 +89,10 @@ describe('Meta webhook verification and routing', () => {
     });
 
     it.each(['sha256=' + 'é'.repeat(64), 'sha256=bad', 'sha256=' + '0'.repeat(64)])('rejects malformed or mismatched signatures: %s', async digest => {
+        vi.mocked(logger.warn).mockClear();
         const body = Buffer.from('{"object":"page"}');
         expect((await send(body, digest)).status).toBe(401);
+        expect(logger.warn).toHaveBeenCalledTimes(1);
         expect(store).not.toHaveBeenCalled();
     });
 });

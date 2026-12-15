@@ -8,6 +8,7 @@
  */
 
 import { logger } from '@/lib/logger';
+import { META_SERVICE_ERROR } from '@/lib/error-messages';
 
 // ---------------------------------------------------------------------------
 // Error Classification
@@ -93,6 +94,9 @@ export function classifyError(error: unknown): ClassifiedError {
     }
 
     const message = error instanceof Error ? error.message : String(error);
+    if (META_SERVICE_ERROR.test(message)) {
+        return { retryability: 'retryable', category: 'server_error' };
+    }
 
     // Check permanent patterns first — they take priority so we don't
     // accidentally retry a 400 that also contains "try again" advice.

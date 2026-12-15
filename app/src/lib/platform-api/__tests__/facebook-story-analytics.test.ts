@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getFacebookStoryAnalytics } from '../facebook-api';
+import { getFacebookPageAnalytics, getFacebookPostAnalytics, getFacebookStoryAnalytics } from '../facebook-api';
 import { metaFetch } from '../meta-fetch';
 
 vi.mock('@/lib/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn() } }));
@@ -10,6 +10,27 @@ function respond(body: unknown, status = 200) {
 }
 
 beforeEach(() => vi.resetAllMocks());
+
+it('does not save zero followers when the page lookup failed', async () => {
+    vi.mocked(metaFetch)
+        .mockResolvedValueOnce(Response.json({ data: [{ name: 'page_views_total', values: [{ value: 7 }] }] }))
+        .mockResolvedValueOnce(Response.json({ error: { message: 'Permission denied' } }, { status: 400 }))
+        .mockResolvedValueOnce(Response.json({ data: [] }));
+    expect(await getFacebookPageAnalytics('token', 'page')).toEqual({ success: false, error: 'Permission denied' });
+});
+
+it('does not report zero engagement when every post read fails', async () => {
+    vi.mocked(metaFetch).mockImplementation(async () => Response.json({ error: { message: 'Unavailable' } }, { status: 503 }));
+    expect(await getFacebookPostAnalytics('token', 'post')).toEqual({ success: false, error: 'Unavailable' });
+});
+
+it('retries a temporary Graph 400 once and accepts a real zero', async () => {
+    vi.mocked(metaFetch)
+        .mockResolvedValueOnce(Response.json({ error: { message: 'An unexpected error has occurred. Please retry your request later.' } }, { status: 400 }))
+        .mockResolvedValueOnce(Response.json({ data: [{ name: 'story_total_media_view_unique', values: [{ value: 0 }] }] }));
+    expect(await getFacebookStoryAnalytics('token', 'story')).toMatchObject({ success: true, data: { reach: 0 } });
+    expect(metaFetch).toHaveBeenCalledTimes(2);
+});
 
 describe('Facebook story analytics', () => {
     it.each([200, 400])('preserves Graph errors with HTTP %s', async (status) => {
